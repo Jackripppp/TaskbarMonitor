@@ -171,7 +171,7 @@ std::wstring ExeFolder() {
     GetModuleFileNameW(nullptr,path,MAX_PATH);
     return std::filesystem::path(path).parent_path().wstring();
 }
-void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double fillAmount) {
+void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double fillAmount, bool fillFromBottom) {
     const int tip = (std::min)(h / 3, 8);
     POINT p[5]{};
     if (pointDown) {
@@ -187,7 +187,7 @@ void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double f
     HBRUSH oldBrush = (HBRUSH)SelectObject(dc, inactive);
     Polygon(dc, p, 5);
     if (fillAmount > 0.0) {
-        int top = y + h - static_cast<int>(std::round(h * std::clamp(fillAmount, 0.0, 1.0)));
+        int amount = static_cast<int>(std::round(h * std::clamp(fillAmount, 0.0, 1.0)));\n        int top = fillFromBottom ? y + h - amount : y;
         HRGN oldClip = CreateRectRgn(0,0,0,0);
         GetClipRgn(dc, oldClip);
         SelectClipRgn(dc, clip);
@@ -232,8 +232,8 @@ void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
         const int topIndex = bottomIndex + 1;
         const double bottomFill = std::clamp(pathProgress - bottomIndex, 0.0, 1.0);
         const double topFill = std::clamp(pathProgress - topIndex, 0.0, 1.0);
-        DrawShieldCell(dc, x, topY, cellW, cellH, true, topFill);
-        DrawShieldCell(dc, x, bottomY, cellW, cellH, false, bottomFill);
+        DrawShieldCell(dc, x, topY, cellW, cellH, true, topFill, true);
+        DrawShieldCell(dc, x, bottomY, cellW, cellH, false, bottomFill, m == 0);
 
         if (g_icons[m] && g_icons[m]->GetLastStatus() == Gdiplus::Ok) {
             const int iconSize = (std::min)(24, cellH - 4);
