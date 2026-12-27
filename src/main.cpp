@@ -227,7 +227,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         SetTimer(hwnd, TIMER_ID, REFRESH_MS, nullptr);
         AttachToTaskbar(hwnd);
         return 0;
-    case WM_TIMER:
+    case WM_TIMER: {
         UpdateMetrics();
         // Retry Explorer attachment every five seconds, not on every metric refresh.
         // This avoids repeatedly resizing the task-list area and reduces taskbar flicker.
@@ -239,6 +239,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    }
     case WM_PAINT: Paint(hwnd); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_CONTEXTMENU: ShowContextMenu(hwnd); return 0;
