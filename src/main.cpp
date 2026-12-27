@@ -280,7 +280,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         nullptr, nullptr, instance, nullptr);
     if (!hwnd) { if (g_query) PdhCloseQuery(g_query); for(auto& icon:g_icons) icon.reset(); Gdiplus::GdiplusShutdown(g_gdiplusToken); return 1; }
 
-    ShowWindow(hwnd, SW_HIDE);
+    // WM_CREATE attaches the child to Explorer, but the startup hide call used
+    // to immediately hide that successfully attached child. Show it without
+    // activating it once CreateWindowEx has returned.
+    AttachToTaskbar(hwnd);
+    ShowWindow(hwnd, SW_SHOWNA);
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg); DispatchMessageW(&msg);
