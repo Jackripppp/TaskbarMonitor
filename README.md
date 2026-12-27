@@ -1,36 +1,20 @@
 # Taskbar Monitor
 
-A lightweight native Windows taskbar-area system monitor.
+A lightweight Windows 10 x64 system monitor designed to live inside the Windows taskbar.
 
-## Current prototype features
-- Overall CPU usage (Windows PDH performance counter)
-- Overall memory usage
-- Segmented red usage meters
-- Small, non-activating overlay positioned over the Windows taskbar
-- 500 ms refresh interval
+## Current development build
+- Parents its strip window to the Windows taskbar window (Shell_TrayWnd).
+- Reserves room by adjusting the Windows 10 task-list host (ReBarWindow32).
+- Restores the task-list rectangle on exit.
+- Does not use a floating-window fallback; it retries taskbar attachment instead.
+- Displays CPU, RAM, disk throughput, network throughput and GPU engine utilization.
+- Right-click the strip and choose Exit Taskbar Monitor to close it.
 
-## Current limitations
-- The overlay does not reserve space in the taskbar; Windows may move or cover it.
-- Disk, network, and GPU monitoring are not implemented yet.
-- Color customization, settings UI, tray menu, and Windows startup options are not implemented yet.
-- CPU usage depends on Windows performance counters being available.
+## Notes
+- The first release targets the standard horizontal Windows 10 taskbar.
+- The strip is placed immediately left of the notification area.
+- Performance-counter availability depends on Windows and installed drivers.
+- Explorer restart recovery and physical Windows 10 testing remain part of validation.
 
-## Build with GitHub Actions
-Every push to `main` and every pull request runs the Windows x64 build workflow. The compiled executable is uploaded as a workflow artifact named `TaskbarMonitor-windows-x64`.
-
-## Build locally
-Install Visual Studio 2022 with **Desktop development with C++** and CMake.
-
-```powershell
-cmake -S . -B build -A x64
-cmake --build build --config Release
-```
-
-Run:
-
-```powershell
-.\build\Release\TaskbarMonitor.exe
-```
-
-## Exit
-Right-click the monitor and choose **Exit**.
+## Build
+Use the included GitHub Actions workflow to build the Windows x64 executable.
