@@ -149,18 +149,22 @@ bool AttachToTaskbar(HWND hwnd) {
 }
 
 
-COLORREF HoneyColor(int col, bool lit) {
-    if (!lit) return RGB(43, 34, 39);
-    double t = double(col) / 24.0;
-    return RGB(int(150 + 85*t), int(27 + 78*t), int(31 + 114*t));
-}
-void DrawHex(HDC dc, int x, int y, COLORREF fill) {
-    POINT p[6]{{x+6,y},{x+16,y},{x+22,y+9},{x+16,y+19},{x+6,y+19},{x,y+9}};
-    HBRUSH b = CreateSolidBrush(fill);
-    HPEN pen = CreatePen(PS_SOLID, 2, RGB(31,28,32));
-    HGDIOBJ ob=SelectObject(dc,b), op=SelectObject(dc,pen);
-    Polygon(dc,p,6);
-    SelectObject(dc,ob); SelectObject(dc,op); DeleteObject(b); DeleteObject(pen);
+void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, COLORREF fill) {
+    const int tip = (std::min)(h / 3, 9);
+    POINT p[5]{};
+    if (pointDown) {
+        POINT shape[5]{{x,y},{x+w,y},{x+w,y+h-tip},{x+w/2,y+h},{x,y+h-tip}};
+        std::copy(std::begin(shape), std::end(shape), p);
+    } else {
+        POINT shape[5]{{x,y+tip},{x+w/2,y},{x+w,y+tip},{x+w,y+h},{x,y+h}};
+        std::copy(std::begin(shape), std::end(shape), p);
+    }
+    HBRUSH brush = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 3, RGB(37, 29, 33));
+    HGDIOBJ oldBrush = SelectObject(dc, brush), oldPen = SelectObject(dc, pen);
+    Polygon(dc, p, 5);
+    SelectObject(dc, oldBrush); SelectObject(dc, oldPen);
+    DeleteObject(brush); DeleteObject(pen);
 }
 std::wstring ExeFolder() {
     wchar_t path[MAX_PATH]{};
@@ -168,21 +172,38 @@ std::wstring ExeFolder() {
     return std::filesystem::path(path).parent_path().wstring();
 }
 void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
-    HBRUSH bg=CreateSolidBrush(RGB(31,27,30)); FillRect(dc,&rc,bg); DeleteObject(bg);
-    constexpr int groupCols=5, cellStep=22, rowStep=18;
-    for(int m=0;m<5;++m) {
-        int lit=int(std::round(std::clamp(meters[m].level,0.0,100.0)/10.0));
-        for(int row=0;row<2;++row) for(int c=0;c<groupCols;++c) {
-            int col=m*groupCols+c, x=3+col*cellStep+(row?8:0), y=1+row*rowStep;
-            int order=row*groupCols+c;
-            bool iconCell=(row==0 && c==0);
-            DrawHex(dc,x,y,HoneyColor(col,iconCell || order<lit));
-        }
-        int ix=3+m*groupCols*cellStep+3;
-        if(g_icons[m] && g_icons[m]->GetLastStatus()==Gdiplus::Ok) {
+    HBRUSH bg = CreateSolidBrush(RGB(37, 29, 33));
+    FillRect(dc, &rc, bg); DeleteObject(bg);
+
+    const int totalW = rc.right - rc.left;
+    const int totalH = rc.bottom - rc.top;
+    const int gap = 4;
+    const int cellW = (totalW - 4 - 4 * gap) / 5;
+    const int cellH = (std::max)(18, (totalH * 3) / 5);
+    const int overlap = (std::max)(7, cellH / 3);
+    const int topY = 1;
+    const int bottomY = topY + cellH - overlap;
+
+    for (int m = 0; m < 5; ++m) {
+        const double level = std::clamp(meters[m].level, 0.0, 100.0);
+        const int x = 2 + m * (cellW + gap);
+        // Each metric owns one interlocking pair. Its own usage controls
+        // how much of that pair is filled along the alternating path.
+        const COLORREF active = RGB(143, 30, 35);
+        const COLORREF inactive = RGB(48, 39, 43);
+        const COLORREF topFill = level >= 50.0 ? active : inactive;
+        const COLORREF bottomFill = level > 0.0 ? active : inactive;
+        DrawShieldCell(dc, x, topY, cellW, cellH, true, topFill);
+        DrawShieldCell(dc, x, bottomY, cellW, cellH, false, bottomFill);
+
+        if (g_icons[m] && g_icons[m]->GetLastStatus() == Gdiplus::Ok) {
+            const int iconSize = (std::min)(24, cellH - 4);
             Gdiplus::Graphics gr(dc);
             gr.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-            gr.DrawImage(g_icons[m].get(),Gdiplus::Rect(ix,2,16,16));
+            gr.DrawImage(g_icons[m].get(),
+                Gdiplus::Rect(x + (cellW - iconSize) / 2,
+                              topY + (cellH - iconSize) / 2,
+                              iconSize, iconSize));
         }
     }
 }
