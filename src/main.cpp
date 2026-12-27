@@ -17,7 +17,7 @@
 namespace {
 constexpr UINT_PTR TIMER_ID = 1;
 constexpr UINT REFRESH_MS = 1000;
-constexpr int STRIP_W = 420;
+constexpr int STRIP_W = 590;
 constexpr int MIN_STRIP_W = 300;
 constexpr int SEGMENTS = 8;
 
@@ -155,7 +155,7 @@ COLORREF HoneyColor(int col, bool lit) {
     return RGB(int(150 + 85*t), int(27 + 78*t), int(31 + 114*t));
 }
 void DrawHex(HDC dc, int x, int y, COLORREF fill) {
-    POINT p[6]{{x+5,y},{x+14,y},{x+19,y+11},{x+14,y+23},{x+5,y+23},{x,y+11}};
+    POINT p[6]{{x+6,y},{x+16,y},{x+22,y+9},{x+16,y+19},{x+6,y+19},{x,y+9}};
     HBRUSH b = CreateSolidBrush(fill);
     HPEN pen = CreatePen(PS_SOLID, 2, RGB(31,28,32));
     HGDIOBJ ob=SelectObject(dc,b), op=SelectObject(dc,pen);
@@ -169,7 +169,7 @@ std::wstring ExeFolder() {
 }
 void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
     HBRUSH bg=CreateSolidBrush(RGB(31,27,30)); FillRect(dc,&rc,bg); DeleteObject(bg);
-    constexpr int groupCols=5, cellStep=16, rowStep=19;
+    constexpr int groupCols=5, cellStep=22, rowStep=18;
     for(int m=0;m<5;++m) {
         int lit=int(std::round(std::clamp(meters[m].level,0.0,100.0)/10.0));
         for(int row=0;row<2;++row) for(int c=0;c<groupCols;++c) {
@@ -178,11 +178,11 @@ void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
             bool iconCell=(row==0 && c==0);
             DrawHex(dc,x,y,HoneyColor(col,iconCell || order<lit));
         }
-        int ix=3+m*groupCols*cellStep+2;
+        int ix=3+m*groupCols*cellStep+3;
         if(g_icons[m] && g_icons[m]->GetLastStatus()==Gdiplus::Ok) {
             Gdiplus::Graphics gr(dc);
             gr.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-            gr.DrawImage(g_icons[m].get(),Gdiplus::Rect(ix,4,14,14));
+            gr.DrawImage(g_icons[m].get(),Gdiplus::Rect(ix,2,16,16));
         }
     }
 }
@@ -198,7 +198,16 @@ void Paint(HWND hwnd) {
         {L"NET",RGB(73,207,220),nl,L""},
         {L"GPU",RGB(125,220,135),g_gpuValue,L""}
     }};
-    DrawHoneycomb(dc,rc,meters);
+    // Double-buffer the complete strip to avoid partially painted hexagons flickering.
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bitmap = CreateCompatibleBitmap(dc, w, h);
+    HGDIOBJ old = SelectObject(mem, bitmap);
+    DrawHoneycomb(mem, rc, meters);
+    BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteObject(bitmap);
+    DeleteDC(mem);
     EndPaint(hwnd,&ps);
 }
 
@@ -220,8 +229,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     case WM_TIMER:
         UpdateMetrics();
-        // Re-find Explorer's taskbar periodically; never switch to a floating overlay.
-        AttachToTaskbar(hwnd);
+        // Retry Explorer attachment every five seconds, not on every metric refresh.
+        // This avoids repeatedly resizing the task-list area and reduces taskbar flicker.
+        static unsigned attachTick = 0;
+        if (++attachTick >= 5) {
+            attachTick = 0;
+            if (!IsWindow(g_taskbar) || GetParent(hwnd) != g_taskbar)
+                AttachToTaskbar(hwnd);
+        }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_PAINT: Paint(hwnd); return 0;
