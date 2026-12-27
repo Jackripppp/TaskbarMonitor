@@ -213,37 +213,41 @@ void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
     const int totalW = rc.right - rc.left;
     const int totalH = rc.bottom - rc.top;
     const int gap = 4;
-    const int cellW = (totalW - 4 - 4 * gap) / 5;
-    // Fit two interlocking rows inside the taskbar-hosted window.
-    // Combined height is 2*cellH-overlap; cellH is about 60% of totalH.
-    const int cellH = (std::max)(12, (totalH * 3) / 5);
+
+    // Five cells per row, with the lower row shifted left by half a pitch.
+    // The combined footprint is 5.5 pitches, matching the reference layout.
+    const int pitch = (totalW - 4) / 6;
+    const int cellW = pitch - gap;
+    const int cellH = (std::max)(12, (totalH + 1) / 2 + 4);
     const int overlap = (std::max)(4, cellH / 3);
     const int topY = 1;
     const int bottomY = topY + cellH - overlap;
+    const int lowerStart = 2;
+    const int upperStart = lowerStart + pitch / 2;
 
-    // One continuous ten-cell path: bottom-left, top-left, bottom-next,
-    // top-next, continuing to the upper-right. Overall system load controls
-    // the path length while individual logos identify each metric.
     double overall = 0.0;
     for (const auto& meter : meters) overall += std::clamp(meter.level, 0.0, 100.0);
     overall /= 5.0;
-    const double pathProgress = overall / 10.0; // 0..10 cells
+    const double pathProgress = overall / 10.0;
 
     for (int m = 0; m < 5; ++m) {
-        const int x = 2 + m * (cellW + gap);
-        const int bottomIndex = m * 2;
-        const int topIndex = bottomIndex + 1;
-        const double bottomFill = std::clamp(pathProgress - bottomIndex, 0.0, 1.0);
-        const double topFill = std::clamp(pathProgress - topIndex, 0.0, 1.0);
-        DrawShieldCell(dc, x, topY, cellW, cellH, true, topFill, true);
-        DrawShieldCell(dc, x, bottomY, cellW, cellH, false, bottomFill, m == 0);
+        const int lowerX = lowerStart + m * pitch;
+        const int upperX = upperStart + m * pitch;
+        const int lowerIndex = m * 2;
+        const int upperIndex = lowerIndex + 1;
+        const double lowerFill = std::clamp(pathProgress - lowerIndex, 0.0, 1.0);
+        const double upperFill = std::clamp(pathProgress - upperIndex, 0.0, 1.0);
+        const bool fillFromBottom = (m % 2) == 0;
+
+        DrawShieldCell(dc, upperX, topY, cellW, cellH, true, upperFill, fillFromBottom);
+        DrawShieldCell(dc, lowerX, bottomY, cellW, cellH, false, lowerFill, fillFromBottom);
 
         if (g_icons[m] && g_icons[m]->GetLastStatus() == Gdiplus::Ok) {
             const int iconSize = (std::min)(24, cellH - 4);
             Gdiplus::Graphics gr(dc);
             gr.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
             gr.DrawImage(g_icons[m].get(),
-                Gdiplus::Rect(x + (cellW - iconSize) / 2,
+                Gdiplus::Rect(upperX + (cellW - iconSize) / 2,
                               topY + (cellH - iconSize) / 2,
                               iconSize, iconSize));
         }
