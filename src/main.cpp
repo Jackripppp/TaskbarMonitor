@@ -212,42 +212,44 @@ void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
 
     const int totalW = rc.right - rc.left;
     const int totalH = rc.bottom - rc.top;
-    const int gap = 4;
-
-    // Five cells per row, with the lower row shifted left by half a pitch.
-    // The combined footprint is 5.5 pitches, matching the reference layout.
-    const int pitch = (totalW - 4) / 6;
-    const int cellW = pitch - gap;
+    const int groupPitch = totalW / 5;
+    const int groupGap = 4;
+    const int miniGap = 2;
     const int cellH = (std::max)(12, (totalH + 1) / 2 + 4);
     const int overlap = (std::max)(4, cellH / 3);
     const int topY = 1;
     const int bottomY = topY + cellH - overlap;
-    const int lowerStart = 2;
-    const int upperStart = lowerStart + pitch / 2;
 
-    double overall = 0.0;
-    for (const auto& meter : meters) overall += std::clamp(meter.level, 0.0, 100.0);
-    overall /= 5.0;
-    const double pathProgress = overall / 10.0;
-
+    // Each metric has its own ten-cell meter: five upper and five lower
+    // interlocking shields. Progress snakes bottom-left, top-left, then
+    // alternates across the group. The five metric meters are independent.
     for (int m = 0; m < 5; ++m) {
-        const int lowerX = lowerStart + m * pitch;
-        const int upperX = upperStart + m * pitch;
-        const int lowerIndex = m * 2;
-        const int upperIndex = lowerIndex + 1;
-        const double lowerFill = std::clamp(pathProgress - lowerIndex, 0.0, 1.0);
-        const double upperFill = std::clamp(pathProgress - upperIndex, 0.0, 1.0);
-        const bool fillFromBottom = (m % 2) == 0;
+        const int groupX = m * groupPitch + groupGap / 2;
+        const int groupW = groupPitch - groupGap;
+        const int miniPitch = groupW / 5;
+        const int cellW = miniPitch - miniGap;
+        const double pathProgress = std::clamp(meters[m].level, 0.0, 100.0) / 10.0;
 
-        DrawShieldCell(dc, upperX, topY, cellW, cellH, true, upperFill, fillFromBottom);
-        DrawShieldCell(dc, lowerX, bottomY, cellW, cellH, false, lowerFill, fillFromBottom);
+        for (int c = 0; c < 5; ++c) {
+            const int lowerIndex = c * 2;
+            const int upperIndex = lowerIndex + 1;
+            const double lowerFill = std::clamp(pathProgress - lowerIndex, 0.0, 1.0);
+            const double upperFill = std::clamp(pathProgress - upperIndex, 0.0, 1.0);
+            const int lowerX = groupX + c * miniPitch;
+            const int upperX = groupX + c * miniPitch + miniPitch / 2;
+            const bool fillFromBottom = (c % 2) == 0;
 
+            DrawShieldCell(dc, upperX, topY, cellW, cellH, true, upperFill, fillFromBottom);
+            DrawShieldCell(dc, lowerX, bottomY, cellW, cellH, false, lowerFill, fillFromBottom);
+        }
+
+        // Keep one recognizable logo centered over each metric's ten-cell group.
         if (g_icons[m] && g_icons[m]->GetLastStatus() == Gdiplus::Ok) {
-            const int iconSize = (std::min)(24, cellH - 4);
+            const int iconSize = (std::min)(18, cellH - 2);
             Gdiplus::Graphics gr(dc);
             gr.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
             gr.DrawImage(g_icons[m].get(),
-                Gdiplus::Rect(upperX + (cellW - iconSize) / 2,
+                Gdiplus::Rect(groupX + (groupW - iconSize) / 2,
                               topY + (cellH - iconSize) / 2,
                               iconSize, iconSize));
         }
