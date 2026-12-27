@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <pdh.h>
+#include <pdhmsg.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -124,16 +125,16 @@ bool AttachToTaskbar(HWND hwnd) {
 
     int width = (std::min)(STRIP_W, (std::max)(MIN_STRIP_W, rightEdge - 24));
     width = (std::min)(width, taskbarWidth);
-    int x = (std::max)(client.left, rightEdge - width - 4);
+    int x = (std::max)(static_cast<int>(client.left), rightEdge - width - 4);
 
     // Windows 10 task buttons live in ReBarWindow32. Narrow it to reserve a real slot.
     if (g_rebar && g_haveRebarOriginal && IsWindow(g_rebar)) {
         RECT current = ChildRect(tray, g_rebar);
-        int newRight = (std::max)(g_rebarOriginal.left + 80, x - 3);
+        int newRight = (std::max)(static_cast<int>(g_rebarOriginal.left + 80), x - 3);
+        int newWidth = (std::max)(80, newRight - static_cast<int>(current.left));
+        int currentHeight = static_cast<int>(current.bottom - current.top);
         if (current.right != newRight)
-            MoveWindow(g_rebar, current.left, current.top,
-                       (std::max)(80, newRight - current.left),
-                       current.bottom - current.top, TRUE);
+            MoveWindow(g_rebar, current.left, current.top, newWidth, currentHeight, TRUE);
     }
 
     SetWindowPos(hwnd, HWND_TOP, x, client.top, width, taskbarHeight,
