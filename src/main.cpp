@@ -16,7 +16,7 @@
 
 namespace {
 constexpr UINT_PTR TIMER_ID = 1;
-constexpr UINT REFRESH_MS = 1000;
+constexpr UINT REFRESH_MS = 250; // Four updates per second for more responsive meters.
 constexpr int STRIP_W = 590;
 constexpr int MIN_STRIP_W = 300;
 constexpr int SEGMENTS = 8;
