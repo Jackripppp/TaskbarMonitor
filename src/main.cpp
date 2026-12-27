@@ -214,8 +214,10 @@ void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
     const int totalH = rc.bottom - rc.top;
     const int gap = 4;
     const int cellW = (totalW - 4 - 4 * gap) / 5;
-    const int cellH = (std::max)(20, totalH - 4);
-    const int overlap = (std::max)(8, cellH / 3);
+    // Fit two interlocking rows inside the taskbar-hosted window.
+    // Combined height is 2*cellH-overlap; cellH is about 60% of totalH.
+    const int cellH = (std::max)(12, (totalH * 3) / 5);
+    const int overlap = (std::max)(4, cellH / 3);
     const int topY = 1;
     const int bottomY = topY + cellH - overlap;
 
