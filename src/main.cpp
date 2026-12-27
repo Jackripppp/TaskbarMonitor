@@ -171,6 +171,40 @@ std::wstring ExeFolder() {
     GetModuleFileNameW(nullptr,path,MAX_PATH);
     return std::filesystem::path(path).parent_path().wstring();
 }
+void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double fillAmount) {
+    const int tip = (std::min)(h / 3, 8);
+    POINT p[5]{};
+    if (pointDown) {
+        POINT shape[5]{{x,y},{x+w,y},{x+w,y+h-tip},{x+w/2,y+h},{x,y+h-tip}};
+        std::copy(std::begin(shape), std::end(shape), p);
+    } else {
+        POINT shape[5]{{x,y+tip},{x+w/2,y},{x+w,y+tip},{x+w,y+h},{x,y+h}};
+        std::copy(std::begin(shape), std::end(shape), p);
+    }
+    HRGN clip = CreatePolygonRgn(p, 5, WINDING);
+    HBRUSH inactive = CreateSolidBrush(RGB(48, 39, 43));
+    HBRUSH active = CreateSolidBrush(RGB(143, 30, 35));
+    HBRUSH oldBrush = (HBRUSH)SelectObject(dc, inactive);
+    Polygon(dc, p, 5);
+    if (fillAmount > 0.0) {
+        int top = y + h - static_cast<int>(std::round(h * std::clamp(fillAmount, 0.0, 1.0)));
+        HRGN oldClip = CreateRectRgn(0,0,0,0);
+        GetClipRgn(dc, oldClip);
+        SelectClipRgn(dc, clip);
+        RECT fillRect{x, top, x+w, y+h+1};
+        FillRect(dc, &fillRect, active);
+        SelectClipRgn(dc, nullptr);
+        DeleteObject(oldClip);
+    }
+    SelectObject(dc, oldBrush);
+    HPEN outline = CreatePen(PS_SOLID, 3, RGB(37, 29, 33));
+    HPEN oldPen = (HPEN)SelectObject(dc, outline);
+    HBRUSH hollow = (HBRUSH)GetStockObject(HOLLOW_BRUSH);
+    HBRUSH prior = (HBRUSH)SelectObject(dc, hollow);
+    Polygon(dc, p, 5);
+    SelectObject(dc, prior); SelectObject(dc, oldPen);
+    DeleteObject(outline); DeleteObject(inactive); DeleteObject(active); DeleteObject(clip);
+}
 void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
     HBRUSH bg = CreateSolidBrush(RGB(37, 29, 33));
     FillRect(dc, &rc, bg); DeleteObject(bg);
@@ -179,20 +213,25 @@ void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
     const int totalH = rc.bottom - rc.top;
     const int gap = 4;
     const int cellW = (totalW - 4 - 4 * gap) / 5;
-    const int cellH = (std::max)(18, (totalH * 3) / 5);
-    const int overlap = (std::max)(7, cellH / 3);
+    const int cellH = (std::max)(20, totalH - 4);
+    const int overlap = (std::max)(8, cellH / 3);
     const int topY = 1;
     const int bottomY = topY + cellH - overlap;
 
+    // One continuous ten-cell path: bottom-left, top-left, bottom-next,
+    // top-next, continuing to the upper-right. Overall system load controls
+    // the path length while individual logos identify each metric.
+    double overall = 0.0;
+    for (const auto& meter : meters) overall += std::clamp(meter.level, 0.0, 100.0);
+    overall /= 5.0;
+    const double pathProgress = overall / 10.0; // 0..10 cells
+
     for (int m = 0; m < 5; ++m) {
-        const double level = std::clamp(meters[m].level, 0.0, 100.0);
         const int x = 2 + m * (cellW + gap);
-        // Each metric owns one interlocking pair. Its own usage controls
-        // how much of that pair is filled along the alternating path.
-        const COLORREF active = RGB(143, 30, 35);
-        const COLORREF inactive = RGB(48, 39, 43);
-        const COLORREF topFill = level >= 50.0 ? active : inactive;
-        const COLORREF bottomFill = level > 0.0 ? active : inactive;
+        const int bottomIndex = m * 2;
+        const int topIndex = bottomIndex + 1;
+        const double bottomFill = std::clamp(pathProgress - bottomIndex, 0.0, 1.0);
+        const double topFill = std::clamp(pathProgress - topIndex, 0.0, 1.0);
         DrawShieldCell(dc, x, topY, cellW, cellH, true, topFill);
         DrawShieldCell(dc, x, bottomY, cellW, cellH, false, bottomFill);
 
@@ -207,6 +246,7 @@ void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
         }
     }
 }
+
 void Paint(HWND hwnd) {
     PAINTSTRUCT ps{}; HDC dc=BeginPaint(hwnd,&ps);
     RECT rc{}; GetClientRect(hwnd,&rc);
