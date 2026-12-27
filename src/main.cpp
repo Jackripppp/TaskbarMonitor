@@ -187,7 +187,8 @@ void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double f
     HBRUSH oldBrush = (HBRUSH)SelectObject(dc, inactive);
     Polygon(dc, p, 5);
     if (fillAmount > 0.0) {
-        int amount = static_cast<int>(std::round(h * std::clamp(fillAmount, 0.0, 1.0)));\n        int top = fillFromBottom ? y + h - amount : y;
+        int amount = static_cast<int>(std::round(h * std::clamp(fillAmount, 0.0, 1.0)));
+        int top = fillFromBottom ? y + h - amount : y;
         HRGN oldClip = CreateRectRgn(0,0,0,0);
         GetClipRgn(dc, oldClip);
         SelectClipRgn(dc, clip);
