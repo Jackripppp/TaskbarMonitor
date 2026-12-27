@@ -1,4 +1,7 @@
 #include <windows.h>
+#include <gdiplus.h>
+#include <filesystem>
+#include <memory>
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <algorithm>
@@ -13,7 +16,7 @@
 namespace {
 constexpr UINT_PTR TIMER_ID = 1;
 constexpr UINT REFRESH_MS = 1000;
-constexpr int STRIP_W = 410;
+constexpr int STRIP_W = 420;
 constexpr int MIN_STRIP_W = 300;
 constexpr int SEGMENTS = 8;
 
@@ -30,6 +33,8 @@ double g_cpuValue = 0, g_ramValue = 0, g_diskValue = 0, g_netValue = 0, g_gpuVal
 HWND g_taskbar = nullptr, g_rebar = nullptr;
 RECT g_rebarOriginal{};
 bool g_haveRebarOriginal = false;
+ULONG_PTR g_gdiplusToken = 0;
+std::array<std::unique_ptr<Gdiplus::Bitmap>, 5> g_icons;
 
 void AddCounter(const wchar_t* path, PDH_HCOUNTER* counter) {
     if (g_query) PdhAddEnglishCounterW(g_query, path, 0, counter);
@@ -142,73 +147,58 @@ bool AttachToTaskbar(HWND hwnd) {
     return true;
 }
 
-void DrawMeter(HDC dc, int x, int y, int w, int h, const Meter& m, bool first) {
-    const int inset = first ? 0 : 4;
-    POINT shape[6] = {
-        {x + inset, y + 1}, {x + w - 8, y + 1}, {x + w - 1, y + h / 2},
-        {x + w - 8, y + h - 1}, {x + inset, y + h - 1}, {x + inset + 7, y + h / 2}
-    };
-    HBRUSH panel = CreateSolidBrush(RGB(34, 36, 42));
-    HPEN outline = CreatePen(PS_SOLID, 1, RGB(65, 68, 77));
-    HGDIOBJ oldBrush = SelectObject(dc, panel), oldPen = SelectObject(dc, outline);
-    Polygon(dc, shape, 6);
-    SelectObject(dc, oldBrush); SelectObject(dc, oldPen);
-    DeleteObject(panel); DeleteObject(outline);
 
-    SetBkMode(dc, TRANSPARENT);
-    HFONT labelFont = CreateFontW(-10, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    HFONT valueFont = CreateFontW(-10, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    HGDIOBJ oldFont = SelectObject(dc, labelFont);
-    SetTextColor(dc, m.color);
-    TextOutW(dc, x + 12, y + 4, m.label, lstrlenW(m.label));
-    SelectObject(dc, valueFont);
-    SetTextColor(dc, RGB(232, 233, 238));
-    TextOutW(dc, x + 12, y + 16, m.value.c_str(), static_cast<int>(m.value.size()));
-
-    const int barX = x + 12, barY = y + h - 12;
-    const int segW = (std::max)(4, (w - 27 - (SEGMENTS - 1) * 2) / SEGMENTS);
-    const int lit = static_cast<int>(std::round(std::clamp(m.level, 0.0, 100.0) * SEGMENTS / 100.0));
-    HBRUSH on = CreateSolidBrush(m.color), off = CreateSolidBrush(RGB(65, 68, 77));
-    for (int i = 0; i < SEGMENTS; ++i) {
-        RECT r{barX + i * (segW + 2), barY, barX + i * (segW + 2) + segW, barY + 5};
-        FillRect(dc, &r, i < lit ? on : off);
-    }
-    DeleteObject(on); DeleteObject(off);
-    SelectObject(dc, oldFont);
-    DeleteObject(labelFont); DeleteObject(valueFont);
+COLORREF HoneyColor(int col, bool lit) {
+    if (!lit) return RGB(43, 34, 39);
+    double t = double(col) / 24.0;
+    return RGB(int(150 + 85*t), int(27 + 78*t), int(31 + 114*t));
 }
-
+void DrawHex(HDC dc, int x, int y, COLORREF fill) {
+    POINT p[6]{{x+5,y},{x+14,y},{x+19,y+11},{x+14,y+23},{x+5,y+23},{x,y+11}};
+    HBRUSH b = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 2, RGB(31,28,32));
+    HGDIOBJ ob=SelectObject(dc,b), op=SelectObject(dc,pen);
+    Polygon(dc,p,6);
+    SelectObject(dc,ob); SelectObject(dc,op); DeleteObject(b); DeleteObject(pen);
+}
+std::wstring ExeFolder() {
+    wchar_t path[MAX_PATH]{};
+    GetModuleFileNameW(nullptr,path,MAX_PATH);
+    return std::filesystem::path(path).parent_path().wstring();
+}
+void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
+    HBRUSH bg=CreateSolidBrush(RGB(31,27,30)); FillRect(dc,&rc,bg); DeleteObject(bg);
+    constexpr int groupCols=5, cellStep=16, rowStep=19;
+    for(int m=0;m<5;++m) {
+        int lit=int(std::round(std::clamp(meters[m].level,0.0,100.0)/10.0));
+        for(int row=0;row<2;++row) for(int c=0;c<groupCols;++c) {
+            int col=m*groupCols+c, x=3+col*cellStep+(row?8:0), y=1+row*rowStep;
+            int order=row*groupCols+c;
+            bool iconCell=(row==0 && c==0);
+            DrawHex(dc,x,y,HoneyColor(col,iconCell || order<lit));
+        }
+        int ix=3+m*groupCols*cellStep+2;
+        if(g_icons[m] && g_icons[m]->GetLastStatus()==Gdiplus::Ok) {
+            Gdiplus::Graphics gr(dc);
+            gr.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+            gr.DrawImage(g_icons[m].get(),Gdiplus::Rect(ix,4,14,14));
+        }
+    }
+}
 void Paint(HWND hwnd) {
-    PAINTSTRUCT ps{};
-    HDC dc = BeginPaint(hwnd, &ps);
-    RECT rc{}; GetClientRect(hwnd, &rc);
-    HBRUSH bg = CreateSolidBrush(RGB(25, 27, 32));
-    FillRect(dc, &rc, bg); DeleteObject(bg);
-
-    double diskLevel = std::min(100.0, g_diskValue / (50.0 * 1024.0 * 1024.0) * 100.0);
-    double netLevel = std::min(100.0, g_netValue / (50.0 * 1024.0 * 1024.0) * 100.0);
-    std::array<Meter, 5> meters{{
-        {L"CPU", RGB(255,116,74), g_cpuValue, L""},
-        {L"RAM", RGB(90,170,255), g_ramValue, L""},
-        {L"DISK", RGB(190,135,255), diskLevel, L""},
-        {L"NET", RGB(73,207,220), netLevel, L""},
-        {L"GPU", RGB(125,220,135), g_gpuValue, L""}
+    PAINTSTRUCT ps{}; HDC dc=BeginPaint(hwnd,&ps);
+    RECT rc{}; GetClientRect(hwnd,&rc);
+    double dl=std::min(100.0,g_diskValue/(50.0*1024.0*1024.0)*100.0);
+    double nl=std::min(100.0,g_netValue/(50.0*1024.0*1024.0)*100.0);
+    std::array<Meter,5> meters{{
+        {L"CPU",RGB(255,116,74),g_cpuValue,L""},
+        {L"RAM",RGB(90,170,255),g_ramValue,L""},
+        {L"DISK",RGB(190,135,255),dl,L""},
+        {L"NET",RGB(73,207,220),nl,L""},
+        {L"GPU",RGB(125,220,135),g_gpuValue,L""}
     }};
-    wchar_t value[32]{};
-    swprintf_s(value, L"%.0f%%", g_cpuValue); meters[0].value = value;
-    swprintf_s(value, L"%.0f%%", g_ramValue); meters[1].value = value;
-    swprintf_s(value, L"%.1f MB/s", g_diskValue / (1024.0 * 1024.0)); meters[2].value = value;
-    swprintf_s(value, L"%.1f MB/s", g_netValue / (1024.0 * 1024.0)); meters[3].value = value;
-    swprintf_s(value, L"%.0f%%", g_gpuValue); meters[4].value = value;
-
-    int cell = rc.right / 5;
-    for (int i = 0; i < 5; ++i)
-        DrawMeter(dc, i * cell - (i ? 3 : 0), 1, cell + 4, rc.bottom - 2, meters[i], i == 0);
-    EndPaint(hwnd, &ps);
+    DrawHoneycomb(dc,rc,meters);
+    EndPaint(hwnd,&ps);
 }
 
 void ShowContextMenu(HWND hwnd) {
@@ -247,6 +237,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+    Gdiplus::GdiplusStartupInput gdsi;
+    if (Gdiplus::GdiplusStartup(&g_gdiplusToken, &gdsi, nullptr) != Gdiplus::Ok) return 1;
+    const wchar_t* iconNames[] = {L"cpu-48.png",L"memory-48.png",L"disk-48.png",L"network-48.png",L"gpu-48.png"};
+    for (size_t i=0;i<g_icons.size();++i) {
+        auto p=ExeFolder()+L"\\assets\\icons\\"+iconNames[i];
+        g_icons[i]=std::make_unique<Gdiplus::Bitmap>(p.c_str());
+    }
     if (PdhOpenQueryW(nullptr, 0, &g_query) == ERROR_SUCCESS) {
         AddCounter(L"\\Processor(_Total)\\% Processor Time", &g_cpu);
         AddCounter(L"\\PhysicalDisk(_Total)\\Disk Bytes/sec", &g_disk);
@@ -264,7 +261,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         CLASS_NAME, L"Taskbar Monitor", WS_POPUP, 0, 0, STRIP_W, 48,
         nullptr, nullptr, instance, nullptr);
-    if (!hwnd) { if (g_query) PdhCloseQuery(g_query); return 1; }
+    if (!hwnd) { if (g_query) PdhCloseQuery(g_query); for(auto& icon:g_icons) icon.reset(); Gdiplus::GdiplusShutdown(g_gdiplusToken); return 1; }
 
     ShowWindow(hwnd, SW_HIDE);
     MSG msg{};
@@ -272,5 +269,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         TranslateMessage(&msg); DispatchMessageW(&msg);
     }
     if (g_query) PdhCloseQuery(g_query);
+    for (auto& icon : g_icons) icon.reset();
+    Gdiplus::GdiplusShutdown(g_gdiplusToken);
     return 0;
 }
