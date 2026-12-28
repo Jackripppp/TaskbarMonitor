@@ -1,36 +1,18 @@
 # Taskbar Monitor
 
-A lightweight native Windows taskbar-area system monitor.
+A lightweight native Windows 10 x64 taskbar monitor. The development build uses a connected two-row honeycomb strip, red-to-pink cells, and the supplied CPU, memory, disk, network, and GPU icons.
 
-## Current prototype features
-- Overall CPU usage (Windows PDH performance counter)
-- Overall memory usage
-- Segmented red usage meters
-- Small, non-activating overlay positioned over the Windows taskbar
-- 500 ms refresh interval
-
-## Current limitations
-- The overlay does not reserve space in the taskbar; Windows may move or cover it.
-- Disk, network, and GPU monitoring are not implemented yet.
-- Color customization, settings UI, tray menu, and Windows startup options are not implemented yet.
-- CPU usage depends on Windows performance counters being available.
-
-## Build with GitHub Actions
-Every push to `main` and every pull request runs the Windows x64 build workflow. The compiled executable is uploaded as a workflow artifact named `TaskbarMonitor-windows-x64`.
-
-## Build locally
-Install Visual Studio 2022 with **Desktop development with C++** and CMake.
-
+## Build
 ```powershell
 cmake -S . -B build -A x64
 cmake --build build --config Release
 ```
 
-Run:
+Keep the assets folder beside TaskbarMonitor.exe. The GitHub Actions artifact includes both the executable and required icons.
 
-```powershell
-.\build\Release\TaskbarMonitor.exe
-```
-
-## Exit
-Right-click the monitor and choose **Exit**.
+## Current behavior and limitations
+- Shows overall CPU, physical memory, disk throughput, network throughput, and busiest GPU engine utilization.
+- Honeycomb fill updates once per second.
+- Right-click the strip and choose Exit Taskbar Monitor to close it.
+- Uses Windows 10 Explorer taskbar internals to reserve an inline area; this is experimental and may need adjustment after Windows or Explorer updates.
+- Horizontal taskbars only; vertical taskbars are not supported yet.
