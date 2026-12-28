@@ -121,6 +121,28 @@ void UpdateMetricTooltips() {
     }
 }
 
+int g_activeTooltip = -1;
+
+void ShowMetricTooltip(HWND hwnd, int index, LPARAM lParam) {
+    if (!g_tooltip || index < 0 || index >= 5) return;
+    TOOLINFOW ti{}; ti.cbSize=sizeof(ti);
+    ti.hwnd=hwnd; ti.uId=static_cast<UINT_PTR>(index+1);
+    ti.lpszText=g_tooltipText[index].data();
+    SendMessageW(g_tooltip,TTM_UPDATETIPTEXTW,0,reinterpret_cast<LPARAM>(&ti));
+    POINT pt{GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)};
+    ClientToScreen(hwnd,&pt);
+    SendMessageW(g_tooltip,TTM_TRACKPOSITION,0,MAKELPARAM(pt.x,pt.y-24));
+    if(g_activeTooltip!=index) {
+        if(g_activeTooltip>=0) {
+            TOOLINFOW old{}; old.cbSize=sizeof(old);
+            old.hwnd=hwnd; old.uId=static_cast<UINT_PTR>(g_activeTooltip+1);
+            SendMessageW(g_tooltip,TTM_TRACKACTIVATE,FALSE,reinterpret_cast<LPARAM>(&old));
+        }
+        SendMessageW(g_tooltip,TTM_TRACKACTIVATE,TRUE,reinterpret_cast<LPARAM>(&ti));
+        g_activeTooltip=index;
+    }
+}
+
 void CreateMetricTooltips(HWND hwnd) {
     if(g_tooltip) DestroyWindow(g_tooltip);
     g_tooltip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,
@@ -128,20 +150,12 @@ void CreateMetricTooltips(HWND hwnd) {
         hwnd,nullptr,g_instance,nullptr);
     if(!g_tooltip) return;
     SendMessageW(g_tooltip,TTM_SETMAXTIPWIDTH,0,320);
-    SendMessageW(g_tooltip,TTM_SETDELAYTIME,TTDT_INITIAL,350);
+    SendMessageW(g_tooltip,TTM_SETDELAYTIME,TTDT_INITIAL,0);
     RECT client{}; GetClientRect(hwnd,&client);
-    const int groupPitch=(client.right-client.left)/5;
-    const int groupGap=4;
-    const int groupW=groupPitch-groupGap;
-    const int cellH=(std::max)(12,((std::max)(0,static_cast<int>(client.bottom-client.top)-4)*3)/5);
-    const int iconSize=(std::min)(18,cellH-4);
     for(int i=0;i<5;++i) {
-        const int groupX=i*groupPitch+groupGap/2;
-        const int x=groupX+(groupW-iconSize)/2;
-        const int y=2+(cellH-iconSize)/2;
-        TOOLINFOW ti{}; ti.cbSize=sizeof(ti); ti.uFlags=TTF_SUBCLASS;
+        TOOLINFOW ti{}; ti.cbSize=sizeof(ti); ti.uFlags=TTF_TRACK|TTF_ABSOLUTE;
         ti.hwnd=hwnd; ti.uId=static_cast<UINT_PTR>(i+1);
-        ti.rect={x-3,y-3,x+iconSize+3,y+iconSize+3};
+        ti.rect={i*(client.right/5),0,(i+1)*(client.right/5),client.bottom};
         ti.lpszText=g_tooltipText[i].data();
         SendMessageW(g_tooltip,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&ti));
     }
@@ -591,6 +605,24 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 AttachToTaskbar(hwnd);
         }
         if(visualChanged) InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        TRACKMOUSEEVENT tme{sizeof(tme),TME_LEAVE,hwnd,0};
+        TrackMouseEvent(&tme);
+        RECT rc{}; GetClientRect(hwnd,&rc);
+        const int x=GET_X_LPARAM(lParam);
+        const int section=(rc.right>0)?(std::clamp)(x*5/rc.right,0,4):0;
+        ShowMetricTooltip(hwnd,section,lParam);
+        return 0;
+    }
+    case WM_MOUSELEAVE: {
+        if(g_tooltip && g_activeTooltip>=0) {
+            TOOLINFOW ti{}; ti.cbSize=sizeof(ti);
+            ti.hwnd=hwnd; ti.uId=static_cast<UINT_PTR>(g_activeTooltip+1);
+            SendMessageW(g_tooltip,TTM_TRACKACTIVATE,FALSE,reinterpret_cast<LPARAM>(&ti));
+        }
+        g_activeTooltip=-1;
         return 0;
     }
     case WM_PAINT: Paint(hwnd); return 0;
