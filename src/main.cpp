@@ -42,6 +42,9 @@ bool g_shuttingDown = false;
 constexpr UINT_PTR WATCHDOG_TIMER_ID = 2;
 constexpr UINT WM_RECREATE_MONITOR = WM_APP + 17;
 constexpr int ID_STARTUP=201, ID_PANEL=202, ID_EMPTY=203, ID_FILL=204, ID_OUTLINE=205, ID_REFRESH=206, ID_APPLY=207;
+constexpr int ID_CPU=208, ID_RAM=209, ID_DISK=210, ID_NET=211, ID_GPU=212;
+const int g_monitorControlIds[5]={ID_CPU,ID_RAM,ID_DISK,ID_NET,ID_GPU};
+const wchar_t* g_monitorLabels[5]={L"CPU",L"Memory (RAM)",L"Disk",L"Network",L"GPU"};
 RECT g_rebarOriginal{};
 bool g_haveRebarOriginal = false;
 ULONG_PTR g_gdiplusToken = 0;
@@ -50,6 +53,10 @@ COLORREF g_emptyColor = RGB(48, 39, 43);
 COLORREF g_fillColor = RGB(143, 30, 35);
 COLORREF g_outlineColor = RGB(37, 29, 33);
 COLORREF g_customColors[16]{};
+std::array<bool,5> g_enabled{{true,true,true,true,true}};
+HBRUSH g_panelBrush=nullptr, g_emptyBrush=nullptr, g_fillBrush=nullptr;
+HPEN g_outlinePen=nullptr;
+COLORREF g_cachedPanel=0, g_cachedEmpty=0, g_cachedFill=0, g_cachedOutline=0;
 std::array<std::unique_ptr<Gdiplus::Bitmap>, 5> g_icons;
 
 void AddCounter(const wchar_t* path, PDH_HCOUNTER* counter) {
@@ -61,7 +68,8 @@ double ReadWildcard(PDH_HCOUNTER counter, bool maximum) {
     DWORD bytes = 0, count = 0;
     PDH_STATUS status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bytes, &count, nullptr);
     if (status != PDH_MORE_DATA || !bytes) return 0.0;
-    std::vector<unsigned char> buffer(bytes);
+    static std::vector<unsigned char> buffer;
+    if (buffer.size() < bytes) buffer.resize(bytes);
     auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
     status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bytes, &count, items);
     if (status != ERROR_SUCCESS) return 0.0;
@@ -76,24 +84,34 @@ double ReadWildcard(PDH_HCOUNTER counter, bool maximum) {
     return result;
 }
 
-void UpdateMetrics() {
-    if (g_query) {
+bool UpdateMetrics() {
+    const bool needPdh=g_enabled[0]||g_enabled[2]||g_enabled[3]||g_enabled[4];
+    if (g_query && needPdh) {
         PdhCollectQueryData(g_query);
-        if (g_cpu) {
+        if (g_enabled[0] && g_cpu) {
             PDH_FMT_COUNTERVALUE v{};
             if (PdhGetFormattedCounterValue(g_cpu, PDH_FMT_DOUBLE, nullptr, &v) == ERROR_SUCCESS &&
                 (v.CStatus == PDH_CSTATUS_VALID_DATA || v.CStatus == PDH_CSTATUS_NEW_DATA))
                 g_cpuValue = std::clamp(v.doubleValue, 0.0, 100.0);
         }
-        g_diskValue = ReadWildcard(g_disk, false);
-        g_netValue = ReadWildcard(g_net, false);
+        if(g_enabled[2]) g_diskValue=ReadWildcard(g_disk,false);
+        if(g_enabled[3]) g_netValue=ReadWildcard(g_net,false);
         // GPU Engine counters are per-engine; use the busiest engine to keep the result within 100%.
-        g_gpuValue = std::clamp(ReadWildcard(g_gpu, true), 0.0, 100.0);
+        if(g_enabled[4]) g_gpuValue=std::clamp(ReadWildcard(g_gpu,true),0.0,100.0);
     }
-    MEMORYSTATUSEX m{};
-    m.dwLength = sizeof(m);
-    if (GlobalMemoryStatusEx(&m) && m.ullTotalPhys)
-        g_ramValue = 100.0 * double(m.ullTotalPhys - m.ullAvailPhys) / double(m.ullTotalPhys);
+    if(g_enabled[1]) {
+        MEMORYSTATUSEX m{}; m.dwLength=sizeof(m);
+        if(GlobalMemoryStatusEx(&m)&&m.ullTotalPhys)
+            g_ramValue=100.0*double(m.ullTotalPhys-m.ullAvailPhys)/double(m.ullTotalPhys);
+    }
+    const std::array<double,5> levels{{g_enabled[0]?g_cpuValue:0.0,g_enabled[1]?g_ramValue:0.0,
+        g_enabled[2]?std::min(100.0,g_diskValue/(50.0*1024.0*1024.0)*100.0):0.0,
+        g_enabled[3]?std::min(100.0,g_netValue/(50.0*1024.0*1024.0)*100.0):0.0,
+        g_enabled[4]?g_gpuValue:0.0}};
+    static std::array<int,5> last{{-1,-1,-1,-1,-1}};
+    bool changed=false;
+    for(size_t i=0;i<levels.size();++i) { int bucket=static_cast<int>(std::round(std::clamp(levels[i],0.0,100.0)*2.0)); if(bucket!=last[i]) {last[i]=bucket;changed=true;} }
+    return changed;
 }
 
 RECT ChildRect(HWND parent, HWND child, bool* valid = nullptr) {
@@ -188,6 +206,14 @@ std::wstring ExeFolder() {
     GetModuleFileNameW(nullptr,path,MAX_PATH);
     return std::filesystem::path(path).parent_path().wstring();
 }
+void EnsureDrawingResources() {
+    if(!g_panelBrush||g_cachedPanel!=g_panelColor){if(g_panelBrush)DeleteObject(g_panelBrush);g_panelBrush=CreateSolidBrush(g_panelColor);g_cachedPanel=g_panelColor;}
+    if(!g_emptyBrush||g_cachedEmpty!=g_emptyColor){if(g_emptyBrush)DeleteObject(g_emptyBrush);g_emptyBrush=CreateSolidBrush(g_emptyColor);g_cachedEmpty=g_emptyColor;}
+    if(!g_fillBrush||g_cachedFill!=g_fillColor){if(g_fillBrush)DeleteObject(g_fillBrush);g_fillBrush=CreateSolidBrush(g_fillColor);g_cachedFill=g_fillColor;}
+    if(!g_outlinePen||g_cachedOutline!=g_outlineColor){if(g_outlinePen)DeleteObject(g_outlinePen);g_outlinePen=CreatePen(PS_SOLID,3,g_outlineColor);g_cachedOutline=g_outlineColor;}
+}
+void DestroyDrawingResources(){if(g_panelBrush)DeleteObject(g_panelBrush);g_panelBrush=nullptr;if(g_emptyBrush)DeleteObject(g_emptyBrush);g_emptyBrush=nullptr;if(g_fillBrush)DeleteObject(g_fillBrush);g_fillBrush=nullptr;if(g_outlinePen)DeleteObject(g_outlinePen);g_outlinePen=nullptr;}
+
 void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double fillAmount, bool fillFromBottom) {
     const int tip = (std::min)(h / 3, 8);
     POINT p[5]{};
@@ -199,9 +225,7 @@ void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double f
         std::copy(std::begin(shape), std::end(shape), p);
     }
     HRGN clip = CreatePolygonRgn(p, 5, WINDING);
-    HBRUSH inactive = CreateSolidBrush(g_emptyColor);
-    HBRUSH active = CreateSolidBrush(g_fillColor);
-    HBRUSH oldBrush = (HBRUSH)SelectObject(dc, inactive);
+    HBRUSH oldBrush = (HBRUSH)SelectObject(dc, g_emptyBrush);
     Polygon(dc, p, 5);
     if (fillAmount > 0.0) {
         int amount = static_cast<int>(std::round(h * std::clamp(fillAmount, 0.0, 1.0)));
@@ -210,22 +234,20 @@ void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double f
         GetClipRgn(dc, oldClip);
         SelectClipRgn(dc, clip);
         RECT fillRect{x, top, x+w, y+h+1};
-        FillRect(dc, &fillRect, active);
+        FillRect(dc, &fillRect, g_fillBrush);
         SelectClipRgn(dc, nullptr);
         DeleteObject(oldClip);
     }
     SelectObject(dc, oldBrush);
-    HPEN outline = CreatePen(PS_SOLID, 3, g_outlineColor);
-    HPEN oldPen = (HPEN)SelectObject(dc, outline);
+    HPEN oldPen = (HPEN)SelectObject(dc, g_outlinePen);
     HBRUSH hollow = (HBRUSH)GetStockObject(HOLLOW_BRUSH);
     HBRUSH prior = (HBRUSH)SelectObject(dc, hollow);
     Polygon(dc, p, 5);
     SelectObject(dc, prior); SelectObject(dc, oldPen);
-    DeleteObject(outline); DeleteObject(inactive); DeleteObject(active); DeleteObject(clip);
+    DeleteObject(clip);
 }
 void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
-    HBRUSH bg = CreateSolidBrush(g_panelColor);
-    FillRect(dc, &rc, bg); DeleteObject(bg);
+    FillRect(dc, &rc, g_panelBrush);
 
     const int totalW = rc.right - rc.left;
     const int totalH = rc.bottom - rc.top;
@@ -277,15 +299,16 @@ void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
 
 void Paint(HWND hwnd) {
     PAINTSTRUCT ps{}; HDC dc=BeginPaint(hwnd,&ps);
+    EnsureDrawingResources();
     RECT rc{}; GetClientRect(hwnd,&rc);
     double dl=std::min(100.0,g_diskValue/(50.0*1024.0*1024.0)*100.0);
     double nl=std::min(100.0,g_netValue/(50.0*1024.0*1024.0)*100.0);
     std::array<Meter,5> meters{{
-        {L"CPU",RGB(255,116,74),g_cpuValue,L""},
-        {L"RAM",RGB(90,170,255),g_ramValue,L""},
-        {L"DISK",RGB(190,135,255),dl,L""},
-        {L"NET",RGB(73,207,220),nl,L""},
-        {L"GPU",RGB(125,220,135),g_gpuValue,L""}
+        {L"CPU",RGB(255,116,74),g_enabled[0]?g_cpuValue:0.0,L""},
+        {L"RAM",RGB(90,170,255),g_enabled[1]?g_ramValue:0.0,L""},
+        {L"DISK",RGB(190,135,255),g_enabled[2]?dl:0.0,L""},
+        {L"NET",RGB(73,207,220),g_enabled[3]?nl:0.0,L""},
+        {L"GPU",RGB(125,220,135),g_enabled[4]?g_gpuValue:0.0,L""}
     }};
     // Double-buffer the complete strip to avoid partially painted hexagons flickering.
     int w = rc.right - rc.left, h = rc.bottom - rc.top;
@@ -310,6 +333,8 @@ void LoadColors() {
     g_outlineColor = GetPrivateProfileIntW(L"Colors", L"Outline", RGB(37,29,33), path.c_str());
     g_refreshMs = GetPrivateProfileIntW(L"General", L"RefreshMs", 100, path.c_str());
     g_refreshMs = (std::clamp)(g_refreshMs, 50u, 2000u);
+    const wchar_t* keys[]={L"CPU",L"RAM",L"Disk",L"Network",L"GPU"};
+    for(size_t i=0;i<g_enabled.size();++i) g_enabled[i]=GetPrivateProfileIntW(L"Monitoring",keys[i],1,path.c_str())!=0;
 }
 
 void SaveColor(const wchar_t* key, COLORREF color) {
@@ -356,6 +381,7 @@ bool SetStartup(bool enabled) {
     RegCloseKey(key);
     return result==ERROR_SUCCESS;
 }
+void SaveMonitoringOption(size_t index){const wchar_t* keys[]={L"CPU",L"RAM",L"Disk",L"Network",L"GPU"};const auto path=SettingsPath();WritePrivateProfileStringW(L"Monitoring",keys[index],g_enabled[index]?L"1":L"0",path.c_str());if(IsWindow(g_monitor))InvalidateRect(g_monitor,nullptr,FALSE);}
 void SaveRefreshInterval() {
     wchar_t value[16]{};
     swprintf_s(value,L"%u",g_refreshMs);
@@ -377,7 +403,9 @@ LRESULT CALLBACK SettingsProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         wchar_t value[16]{}; swprintf_s(value,L"%u",g_refreshMs);
         CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",value,WS_CHILD|WS_VISIBLE|ES_NUMBER,16,182,100,26,hwnd,reinterpret_cast<HMENU>(ID_REFRESH),g_instance,nullptr);
         CreateWindowW(L"BUTTON",L"Apply",WS_CHILD|WS_VISIBLE,128,182,80,26,hwnd,reinterpret_cast<HMENU>(ID_APPLY),g_instance,nullptr);
-        CreateWindowW(L"STATIC",L"Settings are saved automatically.",WS_CHILD|WS_VISIBLE,16,222,280,20,hwnd,nullptr,g_instance,nullptr);
+        CreateWindowW(L"STATIC",L"Monitoring",WS_CHILD|WS_VISIBLE,16,222,280,20,hwnd,nullptr,g_instance,nullptr);
+        for(int i=0;i<5;++i){int col=i%2,row=i/2;HWND cb=CreateWindowW(L"BUTTON",g_monitorLabels[i],WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,16+col*160,246+row*27,145,22,hwnd,reinterpret_cast<HMENU>(g_monitorControlIds[i]),g_instance,nullptr);SendMessageW(cb,BM_SETCHECK,g_enabled[i]?BST_CHECKED:BST_UNCHECKED,0);}
+        CreateWindowW(L"STATIC",L"Disabled metrics keep their space but show empty cells.",WS_CHILD|WS_VISIBLE,16,330,310,20,hwnd,nullptr,g_instance,nullptr);
         return 0;
     }
     case WM_COMMAND: {
@@ -392,6 +420,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         else if(id==ID_EMPTY) ChooseMonitorColor(g_monitor,g_emptyColor,L"Empty");
         else if(id==ID_FILL) ChooseMonitorColor(g_monitor,g_fillColor,L"Fill");
         else if(id==ID_OUTLINE) ChooseMonitorColor(g_monitor,g_outlineColor,L"Outline");
+        else if(id>=ID_CPU && id<=ID_GPU) {size_t index=static_cast<size_t>(id-ID_CPU);g_enabled[index]=SendDlgItemMessageW(hwnd,id,BM_GETCHECK,0,0)==BST_CHECKED;SaveMonitoringOption(index);}
         else if(id==ID_APPLY) {
             wchar_t value[24]{}; GetDlgItemTextW(hwnd,ID_REFRESH,value,24);
             unsigned long n=wcstoul(value,nullptr,10);
@@ -410,7 +439,7 @@ void OpenSettings(HWND owner) {
     const wchar_t cls[]=L"TaskbarMonitorSettingsWindow";
     WNDCLASSW wc{}; wc.lpfnWndProc=SettingsProc; wc.hInstance=g_instance; wc.lpszClassName=cls; wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     RegisterClassW(&wc);
-    g_settings=CreateWindowExW(WS_EX_DLGMODALFRAME,cls,L"Taskbar Monitor Settings",WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,350,295,owner,nullptr,g_instance,nullptr);
+    g_settings=CreateWindowExW(WS_EX_DLGMODALFRAME,cls,L"Taskbar Monitor Settings",WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,350,390,owner,nullptr,g_instance,nullptr);
     if(g_settings) { ShowWindow(g_settings,SW_SHOW); UpdateWindow(g_settings); }
 }
 
@@ -487,7 +516,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         AttachToTaskbar(hwnd);
         return 0;
     case WM_TIMER: {
-        UpdateMetrics();
+        const bool visualChanged=UpdateMetrics();
         // Retry Explorer attachment every five seconds, not on every metric refresh.
         // This avoids repeatedly resizing the task-list area and reduces taskbar flicker.
         static unsigned attachTick = 0;
@@ -496,7 +525,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (!IsWindow(g_taskbar) || GetParent(hwnd) != g_taskbar)
                 AttachToTaskbar(hwnd);
         }
-        InvalidateRect(hwnd, nullptr, FALSE);
+        if(visualChanged) InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
     case WM_PAINT: Paint(hwnd); return 0;
@@ -563,6 +592,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         TranslateMessage(&msg); DispatchMessageW(&msg);
     }
     if (g_query) PdhCloseQuery(g_query);
+    DestroyDrawingResources();
     for (auto& icon : g_icons) icon.reset();
     Gdiplus::GdiplusShutdown(g_gdiplusToken);
     return 0;
