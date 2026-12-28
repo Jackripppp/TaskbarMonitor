@@ -156,8 +156,8 @@ void ShowMetricTooltip(HWND hwnd, int index, LPARAM lParam) {
     HGDIOBJ oldFont=SelectObject(dc,font);
     SIZE measured{}; GetTextExtentPoint32W(dc,g_tooltipCurrentText.c_str(),static_cast<int>(g_tooltipCurrentText.size()),&measured);
     SelectObject(dc,oldFont); ReleaseDC(g_tooltip,dc);
-    const int width=(std::max)(120,measured.cx+20);
-    const int height=(std::max)(26,measured.cy+10);
+    const int width=(std::max)(120,static_cast<int>(measured.cx)+20);
+    const int height=(std::max)(26,static_cast<int>(measured.cy)+10);
     SetWindowPos(g_tooltip,HWND_TOPMOST,pt.x+14,pt.y-height-12,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
     InvalidateRect(g_tooltip,nullptr,TRUE);
     g_activeTooltip=index;
