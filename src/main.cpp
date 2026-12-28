@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <commdlg.h>
 #include <objidl.h>
 #include <gdiplus.h>
 #include <filesystem>
@@ -13,10 +14,11 @@
 #include <vector>
 
 #pragma comment(lib, "pdh.lib")
+#pragma comment(lib, "comdlg32.lib")
 
 namespace {
 constexpr UINT_PTR TIMER_ID = 1;
-constexpr UINT REFRESH_MS = 250; // Four updates per second for more responsive meters.
+constexpr UINT REFRESH_MS = 100; // Ten refreshes per second.
 constexpr int STRIP_W = 590;
 constexpr int MIN_STRIP_W = 300;
 constexpr int SEGMENTS = 8;
@@ -35,6 +37,11 @@ HWND g_taskbar = nullptr, g_rebar = nullptr;
 RECT g_rebarOriginal{};
 bool g_haveRebarOriginal = false;
 ULONG_PTR g_gdiplusToken = 0;
+COLORREF g_panelColor = RGB(37, 29, 33);
+COLORREF g_emptyColor = RGB(48, 39, 43);
+COLORREF g_fillColor = RGB(143, 30, 35);
+COLORREF g_outlineColor = RGB(37, 29, 33);
+COLORREF g_customColors[16]{};
 std::array<std::unique_ptr<Gdiplus::Bitmap>, 5> g_icons;
 
 void AddCounter(const wchar_t* path, PDH_HCOUNTER* counter) {
@@ -160,7 +167,7 @@ void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, COLORREF
         std::copy(std::begin(shape), std::end(shape), p);
     }
     HBRUSH brush = CreateSolidBrush(fill);
-    HPEN pen = CreatePen(PS_SOLID, 3, RGB(37, 29, 33));
+    HPEN pen = CreatePen(PS_SOLID, 3, g_outlineColor);
     HGDIOBJ oldBrush = SelectObject(dc, brush), oldPen = SelectObject(dc, pen);
     Polygon(dc, p, 5);
     SelectObject(dc, oldBrush); SelectObject(dc, oldPen);
@@ -182,8 +189,8 @@ void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double f
         std::copy(std::begin(shape), std::end(shape), p);
     }
     HRGN clip = CreatePolygonRgn(p, 5, WINDING);
-    HBRUSH inactive = CreateSolidBrush(RGB(48, 39, 43));
-    HBRUSH active = CreateSolidBrush(RGB(143, 30, 35));
+    HBRUSH inactive = CreateSolidBrush(g_emptyColor);
+    HBRUSH active = CreateSolidBrush(g_fillColor);
     HBRUSH oldBrush = (HBRUSH)SelectObject(dc, inactive);
     Polygon(dc, p, 5);
     if (fillAmount > 0.0) {
@@ -207,7 +214,7 @@ void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double f
     DeleteObject(outline); DeleteObject(inactive); DeleteObject(active); DeleteObject(clip);
 }
 void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
-    HBRUSH bg = CreateSolidBrush(RGB(37, 29, 33));
+    HBRUSH bg = CreateSolidBrush(g_panelColor);
     FillRect(dc, &rc, bg); DeleteObject(bg);
 
     const int totalW = rc.right - rc.left;
@@ -281,13 +288,57 @@ void Paint(HWND hwnd) {
     EndPaint(hwnd,&ps);
 }
 
+std::wstring SettingsPath() { return ExeFolder() + L"\\TaskbarMonitor.ini"; }
+
+void LoadColors() {
+    const auto path = SettingsPath();
+    g_panelColor = GetPrivateProfileIntW(L"Colors", L"Panel", RGB(37,29,33), path.c_str());
+    g_emptyColor = GetPrivateProfileIntW(L"Colors", L"Empty", RGB(48,39,43), path.c_str());
+    g_fillColor = GetPrivateProfileIntW(L"Colors", L"Fill", RGB(143,30,35), path.c_str());
+    g_outlineColor = GetPrivateProfileIntW(L"Colors", L"Outline", RGB(37,29,33), path.c_str());
+}
+
+void SaveColor(const wchar_t* key, COLORREF color) {
+    wchar_t value[32]{};
+    swprintf_s(value, L"%u", static_cast<unsigned>(color));
+    const auto path = SettingsPath();
+    WritePrivateProfileStringW(L"Colors", key, value, path.c_str());
+}
+
+void ChooseMonitorColor(HWND hwnd, COLORREF& color, const wchar_t* key) {
+    CHOOSECOLORW cc{};
+    cc.lStructSize = sizeof(cc);
+    cc.hwndOwner = hwnd;
+    cc.rgbResult = color;
+    cc.lpCustColors = g_customColors;
+    cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+    if (ChooseColorW(&cc)) {
+        color = cc.rgbResult;
+        SaveColor(key, color);
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+}
+
 void ShowContextMenu(HWND hwnd) {
     HMENU menu = CreatePopupMenu();
+    HMENU colors = CreatePopupMenu();
+    AppendMenuW(colors, MF_STRING, 10, L"Panel background...");
+    AppendMenuW(colors, MF_STRING, 11, L"Unfilled cells...");
+    AppendMenuW(colors, MF_STRING, 12, L"Progress fill...");
+    AppendMenuW(colors, MF_STRING, 13, L"Cell outlines...");
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(colors), L"Customize colors");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, 1, L"Exit Taskbar Monitor");
     POINT p{}; GetCursorPos(&p); SetForegroundWindow(hwnd);
     UINT selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, nullptr);
     DestroyMenu(menu);
-    if (selected == 1) DestroyWindow(hwnd);
+    switch (selected) {
+    case 10: ChooseMonitorColor(hwnd, g_panelColor, L"Panel"); break;
+    case 11: ChooseMonitorColor(hwnd, g_emptyColor, L"Empty"); break;
+    case 12: ChooseMonitorColor(hwnd, g_fillColor, L"Fill"); break;
+    case 13: ChooseMonitorColor(hwnd, g_outlineColor, L"Outline"); break;
+    case 1: DestroyWindow(hwnd); break;
+    }
 }
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -302,7 +353,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         // Retry Explorer attachment every five seconds, not on every metric refresh.
         // This avoids repeatedly resizing the task-list area and reduces taskbar flicker.
         static unsigned attachTick = 0;
-        if (++attachTick >= 5) {
+        if (++attachTick >= 50) {
             attachTick = 0;
             if (!IsWindow(g_taskbar) || GetParent(hwnd) != g_taskbar)
                 AttachToTaskbar(hwnd);
@@ -324,6 +375,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+    LoadColors();
     Gdiplus::GdiplusStartupInput gdsi;
     if (Gdiplus::GdiplusStartup(&g_gdiplusToken, &gdsi, nullptr) != Gdiplus::Ok) return 1;
     const wchar_t* iconNames[] = {L"cpu-48.png",L"memory-48.png",L"disk-48.png",L"network-48.png",L"gpu-48.png"};
