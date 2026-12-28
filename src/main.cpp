@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <objidl.h>
@@ -43,6 +44,7 @@ constexpr UINT_PTR WATCHDOG_TIMER_ID = 2;
 constexpr UINT WM_RECREATE_MONITOR = WM_APP + 17;
 constexpr int ID_STARTUP=201, ID_PANEL=202, ID_EMPTY=203, ID_FILL=204, ID_OUTLINE=205, ID_REFRESH=206, ID_APPLY=207;
 constexpr int ID_CPU=208, ID_RAM=209, ID_DISK=210, ID_NET=211, ID_GPU=212;
+constexpr int ID_COLOR_CPU=213, ID_COLOR_RAM=214, ID_COLOR_DISK=215, ID_COLOR_NET=216, ID_COLOR_GPU=217, ID_REFRESH_VALUE=218;
 const int g_monitorControlIds[5]={ID_CPU,ID_RAM,ID_DISK,ID_NET,ID_GPU};
 const wchar_t* g_monitorLabels[5]={L"CPU",L"Memory (RAM)",L"Disk",L"Network",L"GPU"};
 RECT g_rebarOriginal{};
@@ -51,6 +53,8 @@ ULONG_PTR g_gdiplusToken = 0;
 COLORREF g_panelColor = RGB(37, 29, 33);
 COLORREF g_emptyColor = RGB(48, 39, 43);
 COLORREF g_fillColor = RGB(143, 30, 35);
+std::array<COLORREF,5> g_metricColors{{RGB(255,116,74),RGB(90,170,255),RGB(190,135,255),RGB(73,207,220),RGB(125,220,135)}};
+std::array<HBRUSH,5> g_metricBrushes{}; std::array<COLORREF,5> g_cachedMetricColors{};
 COLORREF g_outlineColor = RGB(37, 29, 33);
 COLORREF g_customColors[16]{};
 std::array<bool,5> g_enabled{{true,true,true,true,true}};
@@ -166,7 +170,7 @@ bool AttachToTaskbar(HWND hwnd) {
     width = (std::min)(width, taskbarWidth);
     // Keep a clear buffer before the notification-area chevron and overflow button.
     constexpr int NOTIFY_GAP = 12;
-    int x = (std::max)(static_cast<int>(client.left), rightEdge - width - NOTIFY_GAP);
+    int x = (std::max)(static_cast<int>(client.left), rightEdge - width - NOTIFY_GAP - 10);
 
     // Windows 10 task buttons live in ReBarWindow32. Narrow it to reserve a real slot.
     if (g_rebar && g_haveRebarOriginal && IsWindow(g_rebar)) {
@@ -211,10 +215,11 @@ void EnsureDrawingResources() {
     if(!g_emptyBrush||g_cachedEmpty!=g_emptyColor){if(g_emptyBrush)DeleteObject(g_emptyBrush);g_emptyBrush=CreateSolidBrush(g_emptyColor);g_cachedEmpty=g_emptyColor;}
     if(!g_fillBrush||g_cachedFill!=g_fillColor){if(g_fillBrush)DeleteObject(g_fillBrush);g_fillBrush=CreateSolidBrush(g_fillColor);g_cachedFill=g_fillColor;}
     if(!g_outlinePen||g_cachedOutline!=g_outlineColor){if(g_outlinePen)DeleteObject(g_outlinePen);g_outlinePen=CreatePen(PS_SOLID,3,g_outlineColor);g_cachedOutline=g_outlineColor;}
+    for(size_t i=0;i<5;++i) if(!g_metricBrushes[i]||g_cachedMetricColors[i]!=g_metricColors[i]) {if(g_metricBrushes[i])DeleteObject(g_metricBrushes[i]);g_metricBrushes[i]=CreateSolidBrush(g_metricColors[i]);g_cachedMetricColors[i]=g_metricColors[i];}
 }
-void DestroyDrawingResources(){if(g_panelBrush)DeleteObject(g_panelBrush);g_panelBrush=nullptr;if(g_emptyBrush)DeleteObject(g_emptyBrush);g_emptyBrush=nullptr;if(g_fillBrush)DeleteObject(g_fillBrush);g_fillBrush=nullptr;if(g_outlinePen)DeleteObject(g_outlinePen);g_outlinePen=nullptr;}
+void DestroyDrawingResources(){for(auto& b:g_metricBrushes){if(b)DeleteObject(b);b=nullptr;}if(g_panelBrush)DeleteObject(g_panelBrush);g_panelBrush=nullptr;if(g_emptyBrush)DeleteObject(g_emptyBrush);g_emptyBrush=nullptr;if(g_fillBrush)DeleteObject(g_fillBrush);g_fillBrush=nullptr;if(g_outlinePen)DeleteObject(g_outlinePen);g_outlinePen=nullptr;}
 
-void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double fillAmount, bool fillFromBottom) {
+void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double fillAmount, bool fillFromBottom, HBRUSH metricBrush) {
     const int tip = (std::min)(h / 3, 8);
     POINT p[5]{};
     if (pointDown) {
@@ -234,7 +239,7 @@ void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double f
         GetClipRgn(dc, oldClip);
         SelectClipRgn(dc, clip);
         RECT fillRect{x, top, x+w, y+h+1};
-        FillRect(dc, &fillRect, g_fillBrush);
+        FillRect(dc, &fillRect, metricBrush);
         SelectClipRgn(dc, nullptr);
         DeleteObject(oldClip);
     }
@@ -281,8 +286,8 @@ void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
             const int upperX = groupX + c * miniPitch + miniPitch / 2;
             const bool fillFromBottom = (c % 2) == 0;
 
-            DrawShieldCell(dc, upperX, topY, cellW, cellH, true, upperFill, fillFromBottom);
-            DrawShieldCell(dc, lowerX, bottomY, cellW, cellH, false, lowerFill, fillFromBottom);
+            DrawShieldCell(dc, upperX, topY, cellW, cellH, true, upperFill, fillFromBottom, g_metricBrushes[m]);
+            DrawShieldCell(dc, lowerX, bottomY, cellW, cellH, false, lowerFill, fillFromBottom, g_metricBrushes[m]);
         }
 
         if (g_icons[m] && g_icons[m]->GetLastStatus() == Gdiplus::Ok) {
@@ -334,9 +339,11 @@ void LoadColors() {
     g_refreshMs = GetPrivateProfileIntW(L"General", L"RefreshMs", 100, path.c_str());
     g_refreshMs = (std::clamp)(g_refreshMs, 50u, 2000u);
     const wchar_t* keys[]={L"CPU",L"RAM",L"Disk",L"Network",L"GPU"};
-    for(size_t i=0;i<g_enabled.size();++i) g_enabled[i]=GetPrivateProfileIntW(L"Monitoring",keys[i],1,path.c_str())!=0;
+    for(size_t i=0;i<g_enabled.size();++i) {g_enabled[i]=GetPrivateProfileIntW(L"Monitoring",keys[i],1,path.c_str())!=0; wchar_t ck[32]{}; swprintf_s(ck,L"%sFill",keys[i]); g_metricColors[i]=GetPrivateProfileIntW(L"MetricColors",ck,g_metricColors[i],path.c_str());}
 }
 
+void SaveMetricColor(size_t i,COLORREF c){const wchar_t* k[]={L"CPUFill",L"RAMFill",L"DiskFill",L"NetworkFill",L"GPUFill"};wchar_t v[32]{};swprintf_s(v,L"%u",static_cast<unsigned>(c));auto p=SettingsPath();WritePrivateProfileStringW(L"MetricColors",k[i],v,p.c_str());if(IsWindow(g_monitor))InvalidateRect(g_monitor,nullptr,FALSE);}
+void ChooseMetricColor(HWND h,size_t i){CHOOSECOLORW cc{};cc.lStructSize=sizeof(cc);cc.hwndOwner=h;cc.rgbResult=g_metricColors[i];cc.lpCustColors=g_customColors;cc.Flags=CC_FULLOPEN|CC_RGBINIT;if(ChooseColorW(&cc)){g_metricColors[i]=cc.rgbResult;SaveMetricColor(i,cc.rgbResult);}}
 void SaveColor(const wchar_t* key, COLORREF color) {
     wchar_t value[32]{};
     swprintf_s(value, L"%u", static_cast<unsigned>(color));
@@ -399,13 +406,11 @@ LRESULT CALLBACK SettingsProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         CreateWindowW(L"BUTTON",L"Unfilled cells...",WS_CHILD|WS_VISIBLE,176,76,145,28,hwnd,reinterpret_cast<HMENU>(ID_EMPTY),g_instance,nullptr);
         CreateWindowW(L"BUTTON",L"Progress fill...",WS_CHILD|WS_VISIBLE,16,112,145,28,hwnd,reinterpret_cast<HMENU>(ID_FILL),g_instance,nullptr);
         CreateWindowW(L"BUTTON",L"Cell outlines...",WS_CHILD|WS_VISIBLE,176,112,145,28,hwnd,reinterpret_cast<HMENU>(ID_OUTLINE),g_instance,nullptr);
-        CreateWindowW(L"STATIC",L"Refresh interval (ms, 50–2000)",WS_CHILD|WS_VISIBLE,16,158,280,20,hwnd,nullptr,g_instance,nullptr);
-        wchar_t value[16]{}; swprintf_s(value,L"%u",g_refreshMs);
-        CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",value,WS_CHILD|WS_VISIBLE|ES_NUMBER,16,182,100,26,hwnd,reinterpret_cast<HMENU>(ID_REFRESH),g_instance,nullptr);
-        CreateWindowW(L"BUTTON",L"Apply",WS_CHILD|WS_VISIBLE,128,182,80,26,hwnd,reinterpret_cast<HMENU>(ID_APPLY),g_instance,nullptr);
-        CreateWindowW(L"STATIC",L"Monitoring",WS_CHILD|WS_VISIBLE,16,222,280,20,hwnd,nullptr,g_instance,nullptr);
-        for(int i=0;i<5;++i){int col=i%2,row=i/2;HWND cb=CreateWindowW(L"BUTTON",g_monitorLabels[i],WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,16+col*160,246+row*27,145,22,hwnd,reinterpret_cast<HMENU>(g_monitorControlIds[i]),g_instance,nullptr);SendMessageW(cb,BM_SETCHECK,g_enabled[i]?BST_CHECKED:BST_UNCHECKED,0);}
-        CreateWindowW(L"STATIC",L"Disabled metrics keep their space but show empty cells.",WS_CHILD|WS_VISIBLE,16,330,310,20,hwnd,nullptr,g_instance,nullptr);
+        CreateWindowW(L"STATIC",L"Individual meter fill colors",WS_CHILD|WS_VISIBLE,16,152,280,20,hwnd,nullptr,g_instance,nullptr);
+        const wchar_t* labels[]={L"CPU color...",L"RAM color...",L"Disk color...",L"Network color...",L"GPU color..."}; for(int i=0;i<5;++i){int col=i%2,row=i/2;CreateWindowW(L"BUTTON",labels[i],WS_CHILD|WS_VISIBLE,16+col*160,176+row*32,145,26,hwnd,reinterpret_cast<HMENU>(ID_COLOR_CPU+i),g_instance,nullptr);}
+        CreateWindowW(L"STATIC",L"Refresh interval",WS_CHILD|WS_VISIBLE,16,264,160,20,hwnd,nullptr,g_instance,nullptr); wchar_t value[32]{};swprintf_s(value,L"%u ms",g_refreshMs);CreateWindowW(L"STATIC",value,WS_CHILD|WS_VISIBLE|SS_RIGHT,240,264,80,20,hwnd,reinterpret_cast<HMENU>(ID_REFRESH_VALUE),g_instance,nullptr);
+        HWND slider=CreateWindowW(TRACKBAR_CLASSW,L"",WS_CHILD|WS_VISIBLE|TBS_AUTOTICKS|TBS_HORZ,16,286,305,36,hwnd,reinterpret_cast<HMENU>(ID_REFRESH),g_instance,nullptr);SendMessageW(slider,TBM_SETRANGE,TRUE,MAKELONG(50,2000));SendMessageW(slider,TBM_SETPAGESIZE,0,50);SendMessageW(slider,TBM_SETPOS,TRUE,g_refreshMs);
+        CreateWindowW(L"STATIC",L"Monitoring",WS_CHILD|WS_VISIBLE,16,330,280,20,hwnd,nullptr,g_instance,nullptr);for(int i=0;i<5;++i){int col=i%2,row=i/2;HWND cb=CreateWindowW(L"BUTTON",g_monitorLabels[i],WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,16+col*160,354+row*27,145,22,hwnd,reinterpret_cast<HMENU>(g_monitorControlIds[i]),g_instance,nullptr);SendMessageW(cb,BM_SETCHECK,g_enabled[i]?BST_CHECKED:BST_UNCHECKED,0);}CreateWindowW(L"STATIC",L"Disabled metrics keep their space but show empty cells.",WS_CHILD|WS_VISIBLE,16,438,310,20,hwnd,nullptr,g_instance,nullptr);
         return 0;
     }
     case WM_COMMAND: {
@@ -420,15 +425,12 @@ LRESULT CALLBACK SettingsProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         else if(id==ID_EMPTY) ChooseMonitorColor(g_monitor,g_emptyColor,L"Empty");
         else if(id==ID_FILL) ChooseMonitorColor(g_monitor,g_fillColor,L"Fill");
         else if(id==ID_OUTLINE) ChooseMonitorColor(g_monitor,g_outlineColor,L"Outline");
+        else if(id>=ID_COLOR_CPU && id<=ID_COLOR_GPU) ChooseMetricColor(g_monitor,static_cast<size_t>(id-ID_COLOR_CPU));
         else if(id>=ID_CPU && id<=ID_GPU) {size_t index=static_cast<size_t>(id-ID_CPU);g_enabled[index]=SendDlgItemMessageW(hwnd,id,BM_GETCHECK,0,0)==BST_CHECKED;SaveMonitoringOption(index);}
-        else if(id==ID_APPLY) {
-            wchar_t value[24]{}; GetDlgItemTextW(hwnd,ID_REFRESH,value,24);
-            unsigned long n=wcstoul(value,nullptr,10);
-            if(n<50 || n>2000) MessageBoxW(hwnd,L"Choose a refresh interval from 50 to 2000 ms.",L"Taskbar Monitor",MB_ICONINFORMATION);
-            else { g_refreshMs=static_cast<UINT>(n); SaveRefreshInterval(); }
-        }
+        
         return 0;
     }
+    case WM_HSCROLL: {HWND slider=reinterpret_cast<HWND>(lParam);if(slider&&GetDlgCtrlID(slider)==ID_REFRESH){g_refreshMs=static_cast<UINT>(SendMessageW(slider,TBM_GETPOS,0,0));wchar_t v[32]{};swprintf_s(v,L"%u ms",g_refreshMs);SetDlgItemTextW(hwnd,ID_REFRESH_VALUE,v);if(IsWindow(g_monitor))SetTimer(g_monitor,TIMER_ID,g_refreshMs,nullptr);if(LOWORD(wp)==SB_ENDSCROLL)SaveRefreshInterval();}return 0;}
     case WM_CLOSE: DestroyWindow(hwnd); return 0;
     case WM_DESTROY: if(g_settings==hwnd) g_settings=nullptr; return 0;
     }
@@ -439,7 +441,7 @@ void OpenSettings(HWND owner) {
     const wchar_t cls[]=L"TaskbarMonitorSettingsWindow";
     WNDCLASSW wc{}; wc.lpfnWndProc=SettingsProc; wc.hInstance=g_instance; wc.lpszClassName=cls; wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     RegisterClassW(&wc);
-    g_settings=CreateWindowExW(WS_EX_DLGMODALFRAME,cls,L"Taskbar Monitor Settings",WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,350,390,owner,nullptr,g_instance,nullptr);
+    g_settings=CreateWindowExW(WS_EX_DLGMODALFRAME,cls,L"Taskbar Monitor Settings",WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,350,500,owner,nullptr,g_instance,nullptr);
     if(g_settings) { ShowWindow(g_settings,SW_SHOW); UpdateWindow(g_settings); }
 }
 
@@ -544,6 +546,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     g_instance = instance;
+    INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_BAR_CLASSES};InitCommonControlsEx(&controls);
     LoadColors();
     Gdiplus::GdiplusStartupInput gdsi;
     if (Gdiplus::GdiplusStartup(&g_gdiplusToken, &gdsi, nullptr) != Gdiplus::Ok) return 1;
