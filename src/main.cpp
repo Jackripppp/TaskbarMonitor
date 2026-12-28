@@ -53,7 +53,7 @@ ULONG_PTR g_gdiplusToken = 0;
 COLORREF g_panelColor = RGB(37, 29, 33);
 COLORREF g_emptyColor = RGB(48, 39, 43);
 COLORREF g_fillColor = RGB(143, 30, 35);
-std::array<COLORREF,5> g_metricColors{{RGB(255,116,74),RGB(90,170,255),RGB(190,135,255),RGB(73,207,220),RGB(125,220,135)}};
+std::array<COLORREF,5> g_metricColors{{g_fillColor,g_fillColor,g_fillColor,g_fillColor,g_fillColor}};
 std::array<HBRUSH,5> g_metricBrushes{}; std::array<COLORREF,5> g_cachedMetricColors{};
 COLORREF g_outlineColor = RGB(37, 29, 33);
 COLORREF g_customColors[16]{};
