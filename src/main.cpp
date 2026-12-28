@@ -138,7 +138,9 @@ bool AttachToTaskbar(HWND hwnd) {
 
     int width = (std::min)(STRIP_W, (std::max)(MIN_STRIP_W, rightEdge - 24));
     width = (std::min)(width, taskbarWidth);
-    int x = (std::max)(static_cast<int>(client.left), rightEdge - width - 4);
+    // Keep a clear buffer before the notification-area chevron and overflow button.
+    constexpr int NOTIFY_GAP = 24;
+    int x = (std::max)(static_cast<int>(client.left), rightEdge - width - NOTIFY_GAP);
 
     // Windows 10 task buttons live in ReBarWindow32. Narrow it to reserve a real slot.
     if (g_rebar && g_haveRebarOriginal && IsWindow(g_rebar)) {
@@ -205,7 +207,7 @@ void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double f
         DeleteObject(oldClip);
     }
     SelectObject(dc, oldBrush);
-    HPEN outline = CreatePen(PS_SOLID, 3, RGB(37, 29, 33));
+    HPEN outline = CreatePen(PS_SOLID, 3, g_outlineColor);
     HPEN oldPen = (HPEN)SelectObject(dc, outline);
     HBRUSH hollow = (HBRUSH)GetStockObject(HOLLOW_BRUSH);
     HBRUSH prior = (HBRUSH)SelectObject(dc, hollow);
