@@ -38,6 +38,8 @@ PDH_HCOUNTER g_cpu = nullptr, g_disk = nullptr, g_net = nullptr, g_gpu = nullptr
 double g_cpuValue = 0, g_ramValue = 0, g_diskValue = 0, g_netValue = 0, g_gpuValue = 0;
 HWND g_taskbar = nullptr, g_rebar = nullptr;
 HWND g_monitor = nullptr, g_controller = nullptr, g_settings = nullptr;
+HWND g_tooltip = nullptr;
+std::array<std::array<wchar_t,128>,5> g_tooltipText{};
 HINSTANCE g_instance = nullptr;
 bool g_shuttingDown = false;
 constexpr UINT_PTR WATCHDOG_TIMER_ID = 2;
@@ -86,6 +88,64 @@ double ReadWildcard(PDH_HCOUNTER counter, bool maximum) {
         }
     }
     return result;
+}
+
+std::wstring FormatRate(double bytesPerSecond) {
+    wchar_t value[64]{};
+    if (bytesPerSecond >= 1024.0*1024.0) swprintf_s(value,L"%.2f MB/s",bytesPerSecond/(1024.0*1024.0));
+    else if (bytesPerSecond >= 1024.0) swprintf_s(value,L"%.1f KB/s",bytesPerSecond/1024.0);
+    else swprintf_s(value,L"%.0f B/s",bytesPerSecond);
+    return value;
+}
+
+void UpdateMetricTooltips() {
+    if (!g_tooltip || !IsWindow(g_tooltip) || !IsWindow(g_monitor)) return;
+    MEMORYSTATUSEX memory{}; memory.dwLength=sizeof(memory);
+    const bool haveMemory=GlobalMemoryStatusEx(&memory)!=FALSE;
+    const double usedGB=haveMemory?double(memory.ullTotalPhys-memory.ullAvailPhys)/(1024.0*1024.0*1024.0):0.0;
+    const double totalGB=haveMemory?double(memory.ullTotalPhys)/(1024.0*1024.0*1024.0):0.0;
+    const wchar_t* labels[]={L"CPU",L"RAM",L"DISK",L"NET",L"GPU"};
+    for(size_t i=0;i<5;++i) {
+        std::wstring value;
+        if(!g_enabled[i]) value=L"Disabled";
+        else if(i==0) { wchar_t b[64]{}; swprintf_s(b,L"%.1f%%",g_cpuValue); value=b; }
+        else if(i==1) { wchar_t b[96]{}; swprintf_s(b,L"%.2f / %.2f GB (%.1f%%)",usedGB,totalGB,g_ramValue); value=b; }
+        else if(i==2) value=FormatRate(g_diskValue);
+        else if(i==3) value=FormatRate(g_netValue);
+        else { wchar_t b[64]{}; swprintf_s(b,L"%.1f%%",g_gpuValue); value=b; }
+        std::wstring line=std::wstring(labels[i])+L": "+value;
+        wcsncpy_s(g_tooltipText[i].data(),g_tooltipText[i].size(),line.c_str(),_TRUNCATE);
+        TOOLINFOW ti{}; ti.cbSize=sizeof(ti); ti.uFlags=TTF_IDISHWND|TTF_SUBCLASS;
+        ti.hwnd=g_monitor; ti.uId=static_cast<UINT_PTR>(i+1); ti.lpszText=g_tooltipText[i].data();
+        SendMessageW(g_tooltip,TTM_UPDATETIPTEXTW,0,reinterpret_cast<LPARAM>(&ti));
+    }
+}
+
+void CreateMetricTooltips(HWND hwnd) {
+    if(g_tooltip) DestroyWindow(g_tooltip);
+    g_tooltip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,
+        WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,
+        hwnd,nullptr,g_instance,nullptr);
+    if(!g_tooltip) return;
+    SendMessageW(g_tooltip,TTM_SETMAXTIPWIDTH,0,320);
+    SendMessageW(g_tooltip,TTM_SETDELAYTIME,TTDT_INITIAL,350);
+    RECT client{}; GetClientRect(hwnd,&client);
+    const int groupPitch=(client.right-client.left)/5;
+    const int groupGap=4;
+    const int groupW=groupPitch-groupGap;
+    const int cellH=(std::max)(12,((std::max)(0,static_cast<int>(client.bottom-client.top)-4)*3)/5);
+    const int iconSize=(std::min)(18,cellH-4);
+    for(int i=0;i<5;++i) {
+        const int groupX=i*groupPitch+groupGap/2;
+        const int x=groupX+(groupW-iconSize)/2;
+        const int y=2+(cellH-iconSize)/2;
+        TOOLINFOW ti{}; ti.cbSize=sizeof(ti); ti.uFlags=TTF_IDISHWND|TTF_SUBCLASS;
+        ti.hwnd=hwnd; ti.uId=static_cast<UINT_PTR>(i+1);
+        ti.rect={x-3,y-3,x+iconSize+3,y+iconSize+3};
+        ti.lpszText=g_tooltipText[i].data();
+        SendMessageW(g_tooltip,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&ti));
+    }
+    UpdateMetricTooltips();
 }
 
 bool UpdateMetrics() {
@@ -513,12 +573,15 @@ LRESULT CALLBACK ControllerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_CREATE:
+        CreateMetricTooltips(hwnd);
         UpdateMetrics();
+        UpdateMetricTooltips();
         SetTimer(hwnd, TIMER_ID, g_refreshMs, nullptr);
         AttachToTaskbar(hwnd);
         return 0;
     case WM_TIMER: {
         const bool visualChanged=UpdateMetrics();
+        UpdateMetricTooltips();
         // Retry Explorer attachment every five seconds, not on every metric refresh.
         // This avoids repeatedly resizing the task-list area and reduces taskbar flicker.
         static unsigned attachTick = 0;
@@ -535,6 +598,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CONTEXTMENU: ShowContextMenu(hwnd); return 0;
     case WM_DESTROY:
         KillTimer(hwnd, TIMER_ID);
+        if(g_tooltip) { DestroyWindow(g_tooltip); g_tooltip=nullptr; }
         if (g_monitor == hwnd) g_monitor = nullptr;
         RestoreTaskList();
         if (!g_shuttingDown && IsWindow(g_controller)) PostMessageW(g_controller, WM_RECREATE_MONITOR, 0, 0);
@@ -546,7 +610,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     g_instance = instance;
-    INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_BAR_CLASSES};InitCommonControlsEx(&controls);
+    INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_BAR_CLASSES|ICC_WIN95_CLASSES};InitCommonControlsEx(&controls);
     LoadColors();
     Gdiplus::GdiplusStartupInput gdsi;
     if (Gdiplus::GdiplusStartup(&g_gdiplusToken, &gdsi, nullptr) != Gdiplus::Ok) return 1;
