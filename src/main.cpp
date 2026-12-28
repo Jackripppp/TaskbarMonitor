@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <windowsx.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -612,7 +613,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         TrackMouseEvent(&tme);
         RECT rc{}; GetClientRect(hwnd,&rc);
         const int x=GET_X_LPARAM(lParam);
-        const int section=(rc.right>0)?(std::clamp)(x*5/rc.right,0,4):0;
+        const int section=(rc.right>0)?(std::clamp)(x*5/static_cast<int>(rc.right),0,4):0;
         ShowMetricTooltip(hwnd,section,lParam);
         return 0;
     }
