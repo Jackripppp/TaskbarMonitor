@@ -139,7 +139,7 @@ void CreateMetricTooltips(HWND hwnd) {
         const int groupX=i*groupPitch+groupGap/2;
         const int x=groupX+(groupW-iconSize)/2;
         const int y=2+(cellH-iconSize)/2;
-        TOOLINFOW ti{}; ti.cbSize=sizeof(ti); ti.uFlags=TTF_IDISHWND|TTF_SUBCLASS;
+        TOOLINFOW ti{}; ti.cbSize=sizeof(ti); ti.uFlags=TTF_SUBCLASS;
         ti.hwnd=hwnd; ti.uId=static_cast<UINT_PTR>(i+1);
         ti.rect={x-3,y-3,x+iconSize+3,y+iconSize+3};
         ti.lpszText=g_tooltipText[i].data();
