@@ -224,19 +224,22 @@ void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
     const int groupPitch = totalW / 5;
     const int groupGap = 4;
     const int miniGap = 2;
-    const int cellH = (std::max)(12, (totalH + 1) / 2 + 4);
+
+    // Leave a small safety margin for the 3px outline so neither row
+    // is clipped by the top or bottom edge of the taskbar child window.
+    const int cellH = (std::max)(12, ((std::max)(0, totalH - 4) * 3) / 5);
     const int overlap = (std::max)(4, cellH / 3);
-    const int topY = 1;
+    const int topY = 2;
     const int bottomY = topY + cellH - overlap;
 
-    // Each metric has its own ten-cell meter: five upper and five lower
-    // interlocking shields. Progress snakes bottom-left, top-left, then
-    // alternates across the group. The five metric meters are independent.
+    // Each group occupies exactly 5.5 mini-cell pitches. This preserves
+    // the half-cell stagger while keeping the final upper shield inside
+    // the group's right boundary.
     for (int m = 0; m < 5; ++m) {
         const int groupX = m * groupPitch + groupGap / 2;
         const int groupW = groupPitch - groupGap;
-        const int miniPitch = groupW / 5;
-        const int cellW = miniPitch - miniGap;
+        const int miniPitch = (groupW * 2) / 11;
+        const int cellW = (std::max)(1, miniPitch - miniGap);
         const double pathProgress = std::clamp(meters[m].level, 0.0, 100.0) / 10.0;
 
         for (int c = 0; c < 5; ++c) {
@@ -252,9 +255,8 @@ void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
             DrawShieldCell(dc, lowerX, bottomY, cellW, cellH, false, lowerFill, fillFromBottom);
         }
 
-        // Keep one recognizable logo centered over each metric's ten-cell group.
         if (g_icons[m] && g_icons[m]->GetLastStatus() == Gdiplus::Ok) {
-            const int iconSize = (std::min)(18, cellH - 2);
+            const int iconSize = (std::min)(18, cellH - 4);
             Gdiplus::Graphics gr(dc);
             gr.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
             gr.DrawImage(g_icons[m].get(),
