@@ -34,6 +34,11 @@ PDH_HQUERY g_query = nullptr;
 PDH_HCOUNTER g_cpu = nullptr, g_disk = nullptr, g_net = nullptr, g_gpu = nullptr;
 double g_cpuValue = 0, g_ramValue = 0, g_diskValue = 0, g_netValue = 0, g_gpuValue = 0;
 HWND g_taskbar = nullptr, g_rebar = nullptr;
+HWND g_monitor = nullptr, g_controller = nullptr;
+HINSTANCE g_instance = nullptr;
+bool g_shuttingDown = false;
+constexpr UINT_PTR WATCHDOG_TIMER_ID = 2;
+constexpr UINT WM_RECREATE_MONITOR = WM_APP + 17;
 RECT g_rebarOriginal{};
 bool g_haveRebarOriginal = false;
 ULONG_PTR g_gdiplusToken = 0;
@@ -136,10 +141,10 @@ bool AttachToTaskbar(HWND hwnd) {
     int taskbarHeight = client.bottom - client.top;
     if (taskbarWidth < taskbarHeight) return false; // first release supports horizontal taskbars
 
-    int width = (std::min)(STRIP_W, (std::max)(MIN_STRIP_W, rightEdge - 24));
+    int width = (std::min)(STRIP_W, (std::max)(MIN_STRIP_W, rightEdge - 12));
     width = (std::min)(width, taskbarWidth);
     // Keep a clear buffer before the notification-area chevron and overflow button.
-    constexpr int NOTIFY_GAP = 24;
+    constexpr int NOTIFY_GAP = 12;
     int x = (std::max)(static_cast<int>(client.left), rightEdge - width - NOTIFY_GAP);
 
     // Windows 10 task buttons live in ReBarWindow32. Narrow it to reserve a real slot.
@@ -341,8 +346,49 @@ void ShowContextMenu(HWND hwnd) {
     case 11: ChooseMonitorColor(hwnd, g_emptyColor, L"Empty"); break;
     case 12: ChooseMonitorColor(hwnd, g_fillColor, L"Fill"); break;
     case 13: ChooseMonitorColor(hwnd, g_outlineColor, L"Outline"); break;
-    case 1: DestroyWindow(hwnd); break;
+    case 1: if (g_controller) DestroyWindow(g_controller); else DestroyWindow(hwnd); break;
     }
+}
+
+HWND CreateMonitorWindow() {
+    const wchar_t CLASS_NAME[] = L"TaskbarMonitorEmbeddedWindow";
+    HWND monitor = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        CLASS_NAME, L"Taskbar Monitor", WS_POPUP, 0, 0, STRIP_W, 48,
+        nullptr, nullptr, g_instance, nullptr);
+    if (monitor) {
+        g_monitor = monitor;
+        AttachToTaskbar(monitor);
+        ShowWindow(monitor, SW_SHOWNA);
+    }
+    return monitor;
+}
+
+LRESULT CALLBACK ControllerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+    case WM_CREATE:
+        SetTimer(hwnd, WATCHDOG_TIMER_ID, 500, nullptr);
+        return 0;
+    case WM_TIMER:
+    case WM_RECREATE_MONITOR:
+        if (!g_shuttingDown) {
+            if (!IsWindow(g_monitor)) {
+                CreateMonitorWindow();
+            } else {
+                HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+                if (!IsWindow(g_taskbar) || GetParent(g_monitor) != tray || g_taskbar != tray)
+                    AttachToTaskbar(g_monitor);
+            }
+        }
+        return 0;
+    case WM_DESTROY:
+        g_shuttingDown = true;
+        KillTimer(hwnd, WATCHDOG_TIMER_ID);
+        if (IsWindow(g_monitor)) DestroyWindow(g_monitor);
+        g_monitor = nullptr;
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -379,6 +425,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+    g_instance = instance;
     LoadColors();
     Gdiplus::GdiplusStartupInput gdsi;
     if (Gdiplus::GdiplusStartup(&g_gdiplusToken, &gdsi, nullptr) != Gdiplus::Ok) return 1;
@@ -401,16 +448,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wc.lpszClassName = CLASS_NAME; wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     RegisterClassW(&wc);
 
-    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        CLASS_NAME, L"Taskbar Monitor", WS_POPUP, 0, 0, STRIP_W, 48,
-        nullptr, nullptr, instance, nullptr);
-    if (!hwnd) { if (g_query) PdhCloseQuery(g_query); for(auto& icon:g_icons) icon.reset(); Gdiplus::GdiplusShutdown(g_gdiplusToken); return 1; }
+    const wchar_t CONTROLLER_CLASS[] = L"TaskbarMonitorControllerWindow";
+    WNDCLASSW controllerClass{};
+    controllerClass.lpfnWndProc = ControllerProc;
+    controllerClass.hInstance = instance;
+    controllerClass.lpszClassName = CONTROLLER_CLASS;
+    RegisterClassW(&controllerClass);
 
-    // WM_CREATE attaches the child to Explorer, but the startup hide call used
-    // to immediately hide that successfully attached child. Show it without
-    // activating it once CreateWindowEx has returned.
-    AttachToTaskbar(hwnd);
-    ShowWindow(hwnd, SW_SHOWNA);
+    g_controller = CreateWindowExW(WS_EX_TOOLWINDOW, CONTROLLER_CLASS,
+        L"Taskbar Monitor Controller", WS_POPUP, 0, 0, 1, 1,
+        nullptr, nullptr, instance, nullptr);
+    if (!g_controller || !CreateMonitorWindow()) {
+        if (g_controller) DestroyWindow(g_controller);
+        if (g_query) PdhCloseQuery(g_query);
+        for (auto& icon : g_icons) icon.reset();
+        Gdiplus::GdiplusShutdown(g_gdiplusToken);
+        return 1;
+    }
+
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg); DispatchMessageW(&msg);
