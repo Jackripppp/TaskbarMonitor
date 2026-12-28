@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #include <objidl.h>
 #include <gdiplus.h>
 #include <filesystem>
@@ -15,10 +16,11 @@
 
 #pragma comment(lib, "pdh.lib")
 #pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "advapi32.lib")
 
 namespace {
 constexpr UINT_PTR TIMER_ID = 1;
-constexpr UINT REFRESH_MS = 100; // Ten refreshes per second.
+UINT g_refreshMs = 100; // Configurable refresh interval.
 constexpr int STRIP_W = 590;
 constexpr int MIN_STRIP_W = 300;
 constexpr int SEGMENTS = 8;
@@ -34,11 +36,12 @@ PDH_HQUERY g_query = nullptr;
 PDH_HCOUNTER g_cpu = nullptr, g_disk = nullptr, g_net = nullptr, g_gpu = nullptr;
 double g_cpuValue = 0, g_ramValue = 0, g_diskValue = 0, g_netValue = 0, g_gpuValue = 0;
 HWND g_taskbar = nullptr, g_rebar = nullptr;
-HWND g_monitor = nullptr, g_controller = nullptr;
+HWND g_monitor = nullptr, g_controller = nullptr, g_settings = nullptr;
 HINSTANCE g_instance = nullptr;
 bool g_shuttingDown = false;
 constexpr UINT_PTR WATCHDOG_TIMER_ID = 2;
 constexpr UINT WM_RECREATE_MONITOR = WM_APP + 17;
+constexpr int ID_STARTUP=201, ID_PANEL=202, ID_EMPTY=203, ID_FILL=204, ID_OUTLINE=205, ID_REFRESH=206, ID_APPLY=207;
 RECT g_rebarOriginal{};
 bool g_haveRebarOriginal = false;
 ULONG_PTR g_gdiplusToken = 0;
@@ -305,6 +308,8 @@ void LoadColors() {
     g_emptyColor = GetPrivateProfileIntW(L"Colors", L"Empty", RGB(48,39,43), path.c_str());
     g_fillColor = GetPrivateProfileIntW(L"Colors", L"Fill", RGB(143,30,35), path.c_str());
     g_outlineColor = GetPrivateProfileIntW(L"Colors", L"Outline", RGB(37,29,33), path.c_str());
+    g_refreshMs = GetPrivateProfileIntW(L"General", L"RefreshMs", 100, path.c_str());
+    g_refreshMs = (std::clamp)(g_refreshMs, 50u, 2000u);
 }
 
 void SaveColor(const wchar_t* key, COLORREF color) {
@@ -328,6 +333,87 @@ void ChooseMonitorColor(HWND hwnd, COLORREF& color, const wchar_t* key) {
     }
 }
 
+
+bool StartupEnabled() {
+    HKEY key{};
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) return false;
+    DWORD type=0, size=0;
+    LONG result=RegQueryValueExW(key,L"TaskbarMonitor",nullptr,&type,nullptr,&size);
+    RegCloseKey(key);
+    return result==ERROR_SUCCESS;
+}
+bool SetStartup(bool enabled) {
+    HKEY key{};
+    if(RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,nullptr,0,KEY_SET_VALUE,nullptr,&key,nullptr)!=ERROR_SUCCESS) return false;
+    LONG result=ERROR_SUCCESS;
+    if(enabled) {
+        std::wstring command=L"\"" + ExeFolder() + L"\\TaskbarMonitor.exe\"";
+        result=RegSetValueExW(key,L"TaskbarMonitor",0,REG_SZ,reinterpret_cast<const BYTE*>(command.c_str()),static_cast<DWORD>((command.size()+1)*sizeof(wchar_t)));
+    } else {
+        result=RegDeleteValueW(key,L"TaskbarMonitor");
+        if(result==ERROR_FILE_NOT_FOUND) result=ERROR_SUCCESS;
+    }
+    RegCloseKey(key);
+    return result==ERROR_SUCCESS;
+}
+void SaveRefreshInterval() {
+    wchar_t value[16]{};
+    swprintf_s(value,L"%u",g_refreshMs);
+    const auto path=SettingsPath();
+    WritePrivateProfileStringW(L"General",L"RefreshMs",value,path.c_str());
+    if(IsWindow(g_monitor)) SetTimer(g_monitor,TIMER_ID,g_refreshMs,nullptr);
+}
+LRESULT CALLBACK SettingsProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
+    switch(msg) {
+    case WM_CREATE: {
+        CreateWindowW(L"BUTTON",L"Start Taskbar Monitor with Windows",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,16,16,310,24,hwnd,reinterpret_cast<HMENU>(ID_STARTUP),g_instance,nullptr);
+        SendDlgItemMessageW(hwnd,ID_STARTUP,BM_SETCHECK,StartupEnabled()?BST_CHECKED:BST_UNCHECKED,0);
+        CreateWindowW(L"STATIC",L"Appearance",WS_CHILD|WS_VISIBLE,16,52,280,20,hwnd,nullptr,g_instance,nullptr);
+        CreateWindowW(L"BUTTON",L"Panel background...",WS_CHILD|WS_VISIBLE,16,76,145,28,hwnd,reinterpret_cast<HMENU>(ID_PANEL),g_instance,nullptr);
+        CreateWindowW(L"BUTTON",L"Unfilled cells...",WS_CHILD|WS_VISIBLE,176,76,145,28,hwnd,reinterpret_cast<HMENU>(ID_EMPTY),g_instance,nullptr);
+        CreateWindowW(L"BUTTON",L"Progress fill...",WS_CHILD|WS_VISIBLE,16,112,145,28,hwnd,reinterpret_cast<HMENU>(ID_FILL),g_instance,nullptr);
+        CreateWindowW(L"BUTTON",L"Cell outlines...",WS_CHILD|WS_VISIBLE,176,112,145,28,hwnd,reinterpret_cast<HMENU>(ID_OUTLINE),g_instance,nullptr);
+        CreateWindowW(L"STATIC",L"Refresh interval (ms, 50–2000)",WS_CHILD|WS_VISIBLE,16,158,280,20,hwnd,nullptr,g_instance,nullptr);
+        wchar_t value[16]{}; swprintf_s(value,L"%u",g_refreshMs);
+        CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",value,WS_CHILD|WS_VISIBLE|ES_NUMBER,16,182,100,26,hwnd,reinterpret_cast<HMENU>(ID_REFRESH),g_instance,nullptr);
+        CreateWindowW(L"BUTTON",L"Apply",WS_CHILD|WS_VISIBLE,128,182,80,26,hwnd,reinterpret_cast<HMENU>(ID_APPLY),g_instance,nullptr);
+        CreateWindowW(L"STATIC",L"Settings are saved automatically.",WS_CHILD|WS_VISIBLE,16,222,280,20,hwnd,nullptr,g_instance,nullptr);
+        return 0;
+    }
+    case WM_COMMAND: {
+        int id=LOWORD(wp);
+        if(id==ID_STARTUP && HIWORD(wp)==BN_CLICKED) {
+            bool on=SendDlgItemMessageW(hwnd,ID_STARTUP,BM_GETCHECK,0,0)==BST_CHECKED;
+            if(!SetStartup(on)) {
+                MessageBoxW(hwnd,L"Could not change the Windows startup setting.",L"Taskbar Monitor",MB_ICONWARNING);
+                SendDlgItemMessageW(hwnd,ID_STARTUP,BM_SETCHECK,on?BST_UNCHECKED:BST_CHECKED,0);
+            }
+        } else if(id==ID_PANEL) ChooseMonitorColor(g_monitor,g_panelColor,L"Panel");
+        else if(id==ID_EMPTY) ChooseMonitorColor(g_monitor,g_emptyColor,L"Empty");
+        else if(id==ID_FILL) ChooseMonitorColor(g_monitor,g_fillColor,L"Fill");
+        else if(id==ID_OUTLINE) ChooseMonitorColor(g_monitor,g_outlineColor,L"Outline");
+        else if(id==ID_APPLY) {
+            wchar_t value[24]{}; GetDlgItemTextW(hwnd,ID_REFRESH,value,24);
+            unsigned long n=wcstoul(value,nullptr,10);
+            if(n<50 || n>2000) MessageBoxW(hwnd,L"Choose a refresh interval from 50 to 2000 ms.",L"Taskbar Monitor",MB_ICONINFORMATION);
+            else { g_refreshMs=static_cast<UINT>(n); SaveRefreshInterval(); }
+        }
+        return 0;
+    }
+    case WM_CLOSE: DestroyWindow(hwnd); return 0;
+    case WM_DESTROY: if(g_settings==hwnd) g_settings=nullptr; return 0;
+    }
+    return DefWindowProcW(hwnd,msg,wp,lp);
+}
+void OpenSettings(HWND owner) {
+    if(IsWindow(g_settings)) { ShowWindow(g_settings,SW_SHOWNORMAL); SetForegroundWindow(g_settings); return; }
+    const wchar_t cls[]=L"TaskbarMonitorSettingsWindow";
+    WNDCLASSW wc{}; wc.lpfnWndProc=SettingsProc; wc.hInstance=g_instance; wc.lpszClassName=cls; wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+    RegisterClassW(&wc);
+    g_settings=CreateWindowExW(WS_EX_DLGMODALFRAME,cls,L"Taskbar Monitor Settings",WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,350,295,owner,nullptr,g_instance,nullptr);
+    if(g_settings) { ShowWindow(g_settings,SW_SHOW); UpdateWindow(g_settings); }
+}
+
 void ShowContextMenu(HWND hwnd) {
     HMENU menu = CreatePopupMenu();
     HMENU colors = CreatePopupMenu();
@@ -336,12 +422,14 @@ void ShowContextMenu(HWND hwnd) {
     AppendMenuW(colors, MF_STRING, 12, L"Progress fill...");
     AppendMenuW(colors, MF_STRING, 13, L"Cell outlines...");
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(colors), L"Customize colors");
+    AppendMenuW(menu, MF_STRING, 20, L"Settings...");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, 1, L"Exit Taskbar Monitor");
     POINT p{}; GetCursorPos(&p); SetForegroundWindow(hwnd);
     UINT selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, nullptr);
     DestroyMenu(menu);
     switch (selected) {
+    case 20: OpenSettings(hwnd); break;
     case 10: ChooseMonitorColor(hwnd, g_panelColor, L"Panel"); break;
     case 11: ChooseMonitorColor(hwnd, g_emptyColor, L"Empty"); break;
     case 12: ChooseMonitorColor(hwnd, g_fillColor, L"Fill"); break;
@@ -395,7 +483,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_CREATE:
         UpdateMetrics();
-        SetTimer(hwnd, TIMER_ID, REFRESH_MS, nullptr);
+        SetTimer(hwnd, TIMER_ID, g_refreshMs, nullptr);
         AttachToTaskbar(hwnd);
         return 0;
     case WM_TIMER: {
@@ -416,8 +504,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CONTEXTMENU: ShowContextMenu(hwnd); return 0;
     case WM_DESTROY:
         KillTimer(hwnd, TIMER_ID);
+        if (g_monitor == hwnd) g_monitor = nullptr;
         RestoreTaskList();
-        PostQuitMessage(0);
+        if (!g_shuttingDown && IsWindow(g_controller)) PostMessageW(g_controller, WM_RECREATE_MONITOR, 0, 0);
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -447,6 +536,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wc.lpfnWndProc = WindowProc; wc.hInstance = instance;
     wc.lpszClassName = CLASS_NAME; wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     RegisterClassW(&wc);
+
+    const wchar_t SETTINGS_CLASS[] = L"TaskbarMonitorSettingsWindow";
+    WNDCLASSW settingsClass{}; settingsClass.lpfnWndProc=SettingsProc; settingsClass.hInstance=instance; settingsClass.lpszClassName=SETTINGS_CLASS; RegisterClassW(&settingsClass);
 
     const wchar_t CONTROLLER_CLASS[] = L"TaskbarMonitorControllerWindow";
     WNDCLASSW controllerClass{};
