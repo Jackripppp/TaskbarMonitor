@@ -99,8 +99,33 @@ std::wstring FormatRate(double bytesPerSecond) {
     return value;
 }
 
+std::wstring g_tooltipCurrentText;
+
+LRESULT CALLBACK MetricTooltipProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{}; HDC dc=BeginPaint(hwnd,&ps);
+        RECT rc{}; GetClientRect(hwnd,&rc);
+        HBRUSH bg=CreateSolidBrush(RGB(35,35,38));
+        FillRect(dc,&rc,bg); DeleteObject(bg);
+        HPEN pen=CreatePen(PS_SOLID,1,RGB(105,105,110));
+        HGDIOBJ oldPen=SelectObject(dc,pen);
+        HGDIOBJ oldBrush=SelectObject(dc,GetStockObject(HOLLOW_BRUSH));
+        Rectangle(dc,0,0,rc.right,rc.bottom);
+        SelectObject(dc,oldBrush); SelectObject(dc,oldPen); DeleteObject(pen);
+        SetBkMode(dc,TRANSPARENT); SetTextColor(dc,RGB(245,245,245));
+        HFONT font=static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        HGDIOBJ oldFont=SelectObject(dc,font);
+        RECT textRc{9,3,rc.right-9,rc.bottom-3};
+        DrawTextW(dc,g_tooltipCurrentText.c_str(),-1,&textRc,DT_SINGLELINE|DT_VCENTER|DT_LEFT|DT_NOPREFIX);
+        SelectObject(dc,oldFont); EndPaint(hwnd,&ps); return 0;
+    }
+    if(msg==WM_ERASEBKGND) return 1;
+    if(msg==WM_NCHITTEST) return HTTRANSPARENT;
+    return DefWindowProcW(hwnd,msg,wp,lp);
+}
+
 void UpdateMetricTooltips() {
-    if (!g_tooltip || !IsWindow(g_tooltip) || !IsWindow(g_monitor)) return;
+    if (!IsWindow(g_monitor)) return;
     MEMORYSTATUSEX memory{}; memory.dwLength=sizeof(memory);
     const bool haveMemory=GlobalMemoryStatusEx(&memory)!=FALSE;
     const double usedGB=haveMemory?double(memory.ullTotalPhys-memory.ullAvailPhys)/(1024.0*1024.0*1024.0):0.0;
@@ -114,52 +139,35 @@ void UpdateMetricTooltips() {
         else if(i==2) value=FormatRate(g_diskValue);
         else if(i==3) value=FormatRate(g_netValue);
         else { wchar_t b[64]{}; swprintf_s(b,L"%.1f%%",g_gpuValue); value=b; }
-        std::wstring line=std::wstring(labels[i])+L": "+value;
+        const std::wstring line=std::wstring(labels[i])+L": "+value;
         wcsncpy_s(g_tooltipText[i].data(),g_tooltipText[i].size(),line.c_str(),_TRUNCATE);
-        TOOLINFOW ti{}; ti.cbSize=sizeof(ti); ti.uFlags=TTF_SUBCLASS;
-        ti.hwnd=g_monitor; ti.uId=static_cast<UINT_PTR>(i+1); ti.lpszText=g_tooltipText[i].data();
-        SendMessageW(g_tooltip,TTM_UPDATETIPTEXTW,0,reinterpret_cast<LPARAM>(&ti));
     }
 }
 
 int g_activeTooltip = -1;
 
 void ShowMetricTooltip(HWND hwnd, int index, LPARAM lParam) {
-    if (!g_tooltip || index < 0 || index >= 5) return;
-    TOOLINFOW ti{}; ti.cbSize=sizeof(ti);
-    ti.hwnd=hwnd; ti.uId=static_cast<UINT_PTR>(index+1);
-    ti.lpszText=g_tooltipText[index].data();
-    SendMessageW(g_tooltip,TTM_UPDATETIPTEXTW,0,reinterpret_cast<LPARAM>(&ti));
+    if (!IsWindow(g_tooltip) || index < 0 || index >= 5) return;
+    g_tooltipCurrentText=g_tooltipText[index].data();
     POINT pt{GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)};
     ClientToScreen(hwnd,&pt);
-    SendMessageW(g_tooltip,TTM_TRACKPOSITION,0,MAKELPARAM(pt.x,pt.y-24));
-    if(g_activeTooltip!=index) {
-        if(g_activeTooltip>=0) {
-            TOOLINFOW old{}; old.cbSize=sizeof(old);
-            old.hwnd=hwnd; old.uId=static_cast<UINT_PTR>(g_activeTooltip+1);
-            SendMessageW(g_tooltip,TTM_TRACKACTIVATE,FALSE,reinterpret_cast<LPARAM>(&old));
-        }
-        SendMessageW(g_tooltip,TTM_TRACKACTIVATE,TRUE,reinterpret_cast<LPARAM>(&ti));
-        g_activeTooltip=index;
-    }
+    HDC dc=GetDC(g_tooltip);
+    HFONT font=static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    HGDIOBJ oldFont=SelectObject(dc,font);
+    SIZE measured{}; GetTextExtentPoint32W(dc,g_tooltipCurrentText.c_str(),static_cast<int>(g_tooltipCurrentText.size()),&measured);
+    SelectObject(dc,oldFont); ReleaseDC(g_tooltip,dc);
+    const int width=(std::max)(120,measured.cx+20);
+    const int height=(std::max)(26,measured.cy+10);
+    SetWindowPos(g_tooltip,HWND_TOPMOST,pt.x+14,pt.y-height-12,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    InvalidateRect(g_tooltip,nullptr,TRUE);
+    g_activeTooltip=index;
 }
 
 void CreateMetricTooltips(HWND hwnd) {
     if(g_tooltip) DestroyWindow(g_tooltip);
-    g_tooltip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,
-        WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,
+    g_tooltip=CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,
+        L"TaskbarMonitorMetricTooltip",L"",WS_POPUP,0,0,160,28,
         hwnd,nullptr,g_instance,nullptr);
-    if(!g_tooltip) return;
-    SendMessageW(g_tooltip,TTM_SETMAXTIPWIDTH,0,320);
-    SendMessageW(g_tooltip,TTM_SETDELAYTIME,TTDT_INITIAL,0);
-    RECT client{}; GetClientRect(hwnd,&client);
-    for(int i=0;i<5;++i) {
-        TOOLINFOW ti{}; ti.cbSize=sizeof(ti); ti.uFlags=TTF_TRACK|TTF_ABSOLUTE;
-        ti.hwnd=hwnd; ti.uId=static_cast<UINT_PTR>(i+1);
-        ti.rect={i*(client.right/5),0,(i+1)*(client.right/5),client.bottom};
-        ti.lpszText=g_tooltipText[i].data();
-        SendMessageW(g_tooltip,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&ti));
-    }
     UpdateMetricTooltips();
 }
 
@@ -621,7 +629,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if(g_tooltip && g_activeTooltip>=0) {
             TOOLINFOW ti{}; ti.cbSize=sizeof(ti);
             ti.hwnd=hwnd; ti.uId=static_cast<UINT_PTR>(g_activeTooltip+1);
-            SendMessageW(g_tooltip,TTM_TRACKACTIVATE,FALSE,reinterpret_cast<LPARAM>(&ti));
+            ShowWindow(g_tooltip,SW_HIDE);
         }
         g_activeTooltip=-1;
         return 0;
@@ -665,6 +673,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wc.lpfnWndProc = WindowProc; wc.hInstance = instance;
     wc.lpszClassName = CLASS_NAME; wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     RegisterClassW(&wc);
+
+    const wchar_t TOOLTIP_CLASS[] = L"TaskbarMonitorMetricTooltip";
+    WNDCLASSW tooltipClass{}; tooltipClass.lpfnWndProc=MetricTooltipProc; tooltipClass.hInstance=instance; tooltipClass.lpszClassName=TOOLTIP_CLASS; tooltipClass.hCursor=LoadCursorW(nullptr,IDC_ARROW); tooltipClass.hbrBackground=CreateSolidBrush(RGB(35,35,38)); RegisterClassW(&tooltipClass);
 
     const wchar_t SETTINGS_CLASS[] = L"TaskbarMonitorSettingsWindow";
     WNDCLASSW settingsClass{}; settingsClass.lpfnWndProc=SettingsProc; settingsClass.hInstance=instance; settingsClass.lpszClassName=SETTINGS_CLASS; RegisterClassW(&settingsClass);
