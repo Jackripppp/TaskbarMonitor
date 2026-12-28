@@ -1,4 +1,6 @@
 #include <windows.h>
+#define DB11L_API
+#include "deskband11lib.h"
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -36,19 +38,36 @@ struct Meter {
 PDH_HQUERY g_query = nullptr;
 PDH_HCOUNTER g_cpu = nullptr, g_disk = nullptr, g_net = nullptr, g_gpu = nullptr;
 double g_cpuValue = 0, g_ramValue = 0, g_diskValue = 0, g_netValue = 0, g_gpuValue = 0;
-HWND g_taskbar = nullptr, g_rebar = nullptr;
+HWND g_taskbar = nullptr;
 HWND g_monitor = nullptr, g_controller = nullptr, g_settings = nullptr;
+HMODULE g_deskbandModule = nullptr;
+db11l_host g_deskbandHost = nullptr;
+bool g_hostAttachPending = false;
+bool g_recreateInProgress = false;
+using DbOptionsInitFn = decltype(&db11l_options_init);
+using DbHostCreateFn = decltype(&db11l_host_create);
+using DbHostDestroyFn = decltype(&db11l_host_destroy);
+using DbHostAttachReadyFn = decltype(&db11l_host_attach_when_layout_ready);
+using DbHostRefreshFn = decltype(&db11l_host_refresh_layout);
+using DbHostIsAttachedFn = decltype(&db11l_host_is_attached);
+using DbLastErrorFn = decltype(&db11l_get_last_error_message);
+DbOptionsInitFn g_dbOptionsInit = nullptr;
+DbHostCreateFn g_dbHostCreate = nullptr;
+DbHostDestroyFn g_dbHostDestroy = nullptr;
+DbHostAttachReadyFn g_dbHostAttachReady = nullptr;
+DbHostRefreshFn g_dbHostRefresh = nullptr;
+DbHostIsAttachedFn g_dbHostIsAttached = nullptr;
+DbLastErrorFn g_dbLastError = nullptr;
 HINSTANCE g_instance = nullptr;
 bool g_shuttingDown = false;
 constexpr UINT_PTR WATCHDOG_TIMER_ID = 2;
 constexpr UINT WM_RECREATE_MONITOR = WM_APP + 17;
+constexpr UINT WM_RETRY_HOST = WM_APP + 18;
 constexpr int ID_STARTUP=201, ID_PANEL=202, ID_EMPTY=203, ID_FILL=204, ID_OUTLINE=205, ID_REFRESH=206, ID_APPLY=207;
 constexpr int ID_CPU=208, ID_RAM=209, ID_DISK=210, ID_NET=211, ID_GPU=212;
 constexpr int ID_COLOR_CPU=213, ID_COLOR_RAM=214, ID_COLOR_DISK=215, ID_COLOR_NET=216, ID_COLOR_GPU=217, ID_REFRESH_VALUE=218;
 const int g_monitorControlIds[5]={ID_CPU,ID_RAM,ID_DISK,ID_NET,ID_GPU};
 const wchar_t* g_monitorLabels[5]={L"CPU",L"Memory (RAM)",L"Disk",L"Network",L"GPU"};
-RECT g_rebarOriginal{};
-bool g_haveRebarOriginal = false;
 ULONG_PTR g_gdiplusToken = 0;
 COLORREF g_panelColor = RGB(37, 29, 33);
 COLORREF g_emptyColor = RGB(48, 39, 43);
@@ -118,75 +137,125 @@ bool UpdateMetrics() {
     return changed;
 }
 
-RECT ChildRect(HWND parent, HWND child, bool* valid = nullptr) {
-    RECT r{};
-    if (valid) *valid = false;
-    if (!parent || !child || !GetWindowRect(child, &r)) return {};
-    POINT p[2]{{r.left, r.top}, {r.right, r.bottom}};
-    MapWindowPoints(nullptr, parent, p, 2);
-    if (valid) *valid = true;
-    return {p[0].x, p[0].y, p[1].x, p[1].y};
-}
+std::wstring ExeFolder();
 
-void RestoreTaskList() {
-    if (g_haveRebarOriginal && IsWindow(g_rebar)) {
-        MoveWindow(g_rebar, g_rebarOriginal.left, g_rebarOriginal.top,
-                   g_rebarOriginal.right - g_rebarOriginal.left,
-                   g_rebarOriginal.bottom - g_rebarOriginal.top, TRUE);
+bool LoadDeskbandApi() {
+    if (g_deskbandModule) return true;
+    const std::wstring dllPath = ExeFolder() + L"\\deskband11lib.dll";
+    g_deskbandModule = LoadLibraryW(dllPath.c_str());
+    if (!g_deskbandModule) return false;
+    g_dbOptionsInit = reinterpret_cast<DbOptionsInitFn>(GetProcAddress(g_deskbandModule, "db11l_options_init"));
+    g_dbHostCreate = reinterpret_cast<DbHostCreateFn>(GetProcAddress(g_deskbandModule, "db11l_host_create"));
+    g_dbHostDestroy = reinterpret_cast<DbHostDestroyFn>(GetProcAddress(g_deskbandModule, "db11l_host_destroy"));
+    g_dbHostAttachReady = reinterpret_cast<DbHostAttachReadyFn>(GetProcAddress(g_deskbandModule, "db11l_host_attach_when_layout_ready"));
+    g_dbHostRefresh = reinterpret_cast<DbHostRefreshFn>(GetProcAddress(g_deskbandModule, "db11l_host_refresh_layout"));
+    g_dbHostIsAttached = reinterpret_cast<DbHostIsAttachedFn>(GetProcAddress(g_deskbandModule, "db11l_host_is_attached"));
+    g_dbLastError = reinterpret_cast<DbLastErrorFn>(GetProcAddress(g_deskbandModule, "db11l_get_last_error_message"));
+    if (!g_dbOptionsInit || !g_dbHostCreate || !g_dbHostDestroy ||
+        !g_dbHostAttachReady || !g_dbHostRefresh || !g_dbHostIsAttached || !g_dbLastError) {
+        FreeLibrary(g_deskbandModule);
+        g_deskbandModule = nullptr;
+        return false;
     }
-    g_haveRebarOriginal = false;
-    g_rebar = nullptr;
-    g_taskbar = nullptr;
-}
-
-bool AttachToTaskbar(HWND hwnd) {
-    HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
-    if (!tray) return false;
-
-    if (tray != g_taskbar || !IsWindow(g_taskbar)) {
-        RestoreTaskList();
-        g_taskbar = tray;
-        g_rebar = FindWindowExW(tray, nullptr, L"ReBarWindow32", nullptr);
-        if (g_rebar) g_rebarOriginal = ChildRect(tray, g_rebar, &g_haveRebarOriginal);
-    }
-
-    if (GetParent(hwnd) != tray) {
-        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY);
-        SetParent(hwnd, tray);
-        if (GetParent(hwnd) != tray) return false;
-    }
-
-    RECT client{};
-    if (!GetClientRect(tray, &client)) return false;
-    HWND notify = FindWindowExW(tray, nullptr, L"TrayNotifyWnd", nullptr);
-    RECT notifyRect = notify ? ChildRect(tray, notify) : client;
-    int rightEdge = notify ? notifyRect.left : client.right;
-    int taskbarWidth = client.right - client.left;
-    int taskbarHeight = client.bottom - client.top;
-    if (taskbarWidth < taskbarHeight) return false; // first release supports horizontal taskbars
-
-    int width = (std::min)(STRIP_W, (std::max)(MIN_STRIP_W, rightEdge - 12));
-    width = (std::min)(width, taskbarWidth);
-    // Keep a clear buffer before the notification-area chevron and overflow button.
-    constexpr int NOTIFY_GAP = 12;
-    int x = (std::max)(static_cast<int>(client.left), rightEdge - width - NOTIFY_GAP - 10);
-
-    // Windows 10 task buttons live in ReBarWindow32. Narrow it to reserve a real slot.
-    if (g_rebar && g_haveRebarOriginal && IsWindow(g_rebar)) {
-        RECT current = ChildRect(tray, g_rebar);
-        int newRight = (std::max)(static_cast<int>(g_rebarOriginal.left + 80), x - 3);
-        int newWidth = (std::max)(80, newRight - static_cast<int>(current.left));
-        int currentHeight = static_cast<int>(current.bottom - current.top);
-        if (current.right != newRight)
-            MoveWindow(g_rebar, current.left, current.top, newWidth, currentHeight, TRUE);
-    }
-
-    SetWindowPos(hwnd, HWND_TOP, x, client.top, width, taskbarHeight,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
     return true;
 }
 
+void LogDeskbandError(const wchar_t* operation, int result) {
+    char detail[512]{};
+    if (g_dbLastError) g_dbLastError(detail, static_cast<int32_t>(sizeof(detail)));
+    wchar_t message[768]{};
+    swprintf_s(message, L"Taskbar Monitor: %s failed (%d): %S\\n", operation, result, detail);
+    OutputDebugStringW(message);
+}
+
+void DB11L_CALL OnDeskbandEvent(void* userData, const db11l_event* event) {
+    HWND hostedWindow = static_cast<HWND>(userData);
+    if (!event) return;
+    switch (event->kind) {
+    case DB11L_EVENT_ATTACHED:
+        g_hostAttachPending = false;
+        g_taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+        if (IsWindow(hostedWindow)) {
+            ShowWindow(hostedWindow, SW_SHOWNOACTIVATE);
+            InvalidateRect(hostedWindow, nullptr, FALSE);
+        }
+        break;
+    case DB11L_EVENT_ATTACH_FAILED:
+    case DB11L_EVENT_ERROR:
+        g_hostAttachPending = false;
+        LogDeskbandError(L"taskbar attachment", event->result);
+        if (IsWindow(g_controller)) PostMessageW(g_controller, WM_RETRY_HOST, 0, 0);
+        break;
+    case DB11L_EVENT_TASKBAR_WINDOW_RECREATION_REQUIRED:
+    case DB11L_EVENT_TASKBAR_WINDOW_RECREATED:
+    case DB11L_EVENT_TASKBAR_WINDOW_DISAPPEARED:
+    case DB11L_EVENT_TASKBAR_DPI_CHANGED:
+        g_hostAttachPending = false;
+        if (IsWindow(g_controller)) PostMessageW(g_controller, WM_RECREATE_MONITOR, 0, 0);
+        break;
+    default:
+        break;
+    }
+}
+
+void RestoreTaskList() {
+    if (g_deskbandHost && g_dbHostDestroy) {
+        g_dbHostDestroy(g_deskbandHost);
+        g_deskbandHost = nullptr;
+    }
+    g_hostAttachPending = false;
+    g_taskbar = nullptr;
+}
+
+bool IsDeskbandAttached() {
+    if (!g_deskbandHost || !g_dbHostIsAttached) return false;
+    int32_t attached = 0;
+    return g_dbHostIsAttached(g_deskbandHost, &attached) == DB11L_OK && attached != 0;
+}
+
+bool AttachToTaskbar(HWND hwnd) {
+    if (g_deskbandHost) return IsDeskbandAttached() || g_hostAttachPending;
+    if (!LoadDeskbandApi()) {
+        OutputDebugStringW(L"Taskbar Monitor: deskband11lib.dll could not be loaded.\\n");
+        return false;
+    }
+
+    db11l_options options{};
+    int32_t result = g_dbOptionsInit(&options, static_cast<uint32_t>(sizeof(options)));
+    if (result != DB11L_OK) {
+        LogDeskbandError(L"options initialization", result);
+        return false;
+    }
+    options.animate_layout_changes = 0;
+    options.high_refresh_rate_mode = 0;
+    options.track_taskbar_buttons = 1;
+    options.track_notification_area = 1;
+    options.preferred_monitor_identity = 0;
+    options.allow_fixed_slot_resize = 1;
+    options.placement = DB11L_PLACEMENT_BEFORE_NOTIFICATION_AREA;
+    options.manual_slot_priority = 100;
+    options.preferred_width = static_cast<double>(STRIP_W);
+    options.preferred_height = 48.0;
+    options.layout_refresh_interval = 250.0;
+
+    result = g_dbHostCreate(hwnd, &options, OnDeskbandEvent, hwnd, &g_deskbandHost);
+    if (result != DB11L_OK) {
+        g_deskbandHost = nullptr;
+        LogDeskbandError(L"host creation", result);
+        return false;
+    }
+
+    g_hostAttachPending = true;
+    result = g_dbHostAttachReady(g_deskbandHost);
+    if (result != DB11L_OK) {
+        g_hostAttachPending = false;
+        LogDeskbandError(L"layout-ready attachment", result);
+        g_dbHostDestroy(g_deskbandHost);
+        g_deskbandHost = nullptr;
+        return false;
+    }
+    return true;
+}
 
 void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, COLORREF fill) {
     const int tip = (std::min)(h / 3, 9);
@@ -474,11 +543,7 @@ HWND CreateMonitorWindow() {
     HWND monitor = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         CLASS_NAME, L"Taskbar Monitor", WS_POPUP, 0, 0, STRIP_W, 48,
         nullptr, nullptr, g_instance, nullptr);
-    if (monitor) {
-        g_monitor = monitor;
-        AttachToTaskbar(monitor);
-        ShowWindow(monitor, SW_SHOWNA);
-    }
+    if (monitor) g_monitor = monitor;
     return monitor;
 }
 
@@ -488,15 +553,20 @@ LRESULT CALLBACK ControllerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         SetTimer(hwnd, WATCHDOG_TIMER_ID, 500, nullptr);
         return 0;
     case WM_TIMER:
+        if (!g_shuttingDown && !IsWindow(g_monitor)) CreateMonitorWindow();
+        return 0;
     case WM_RECREATE_MONITOR:
         if (!g_shuttingDown) {
-            if (!IsWindow(g_monitor)) {
-                CreateMonitorWindow();
-            } else {
-                HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
-                if (!IsWindow(g_taskbar) || GetParent(g_monitor) != tray || g_taskbar != tray)
-                    AttachToTaskbar(g_monitor);
-            }
+            g_recreateInProgress = true;
+            if (IsWindow(g_monitor)) DestroyWindow(g_monitor);
+            g_recreateInProgress = false;
+            if (!g_shuttingDown) CreateMonitorWindow();
+        }
+        return 0;
+    case WM_RETRY_HOST:
+        if (!g_shuttingDown && IsWindow(g_monitor)) {
+            RestoreTaskList();
+            AttachToTaskbar(g_monitor);
         }
         return 0;
     case WM_DESTROY:
@@ -519,13 +589,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     case WM_TIMER: {
         const bool visualChanged=UpdateMetrics();
-        // Retry Explorer attachment every five seconds, not on every metric refresh.
-        // This avoids repeatedly resizing the task-list area and reduces taskbar flicker.
+        // Retry only when the hosting library has no active or pending attachment.
         static unsigned attachTick = 0;
         if (++attachTick >= 50) {
             attachTick = 0;
-            if (!IsWindow(g_taskbar) || GetParent(hwnd) != g_taskbar)
-                AttachToTaskbar(hwnd);
+            if (!g_deskbandHost && !g_hostAttachPending) AttachToTaskbar(hwnd);
+            else if (g_deskbandHost && !g_hostAttachPending && !IsDeskbandAttached() && g_dbHostRefresh)
+                g_dbHostRefresh(g_deskbandHost);
         }
         if(visualChanged) InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
@@ -537,7 +607,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         KillTimer(hwnd, TIMER_ID);
         if (g_monitor == hwnd) g_monitor = nullptr;
         RestoreTaskList();
-        if (!g_shuttingDown && IsWindow(g_controller)) PostMessageW(g_controller, WM_RECREATE_MONITOR, 0, 0);
+        if (!g_shuttingDown && !g_recreateInProgress && IsWindow(g_controller)) PostMessageW(g_controller, WM_RECREATE_MONITOR, 0, 0);
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -546,6 +616,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     g_instance = instance;
+    if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+        MessageBoxW(nullptr, L"Taskbar Monitor requires per-monitor DPI awareness to integrate with the Windows 11 taskbar.", L"Taskbar Monitor", MB_ICONERROR);
+        return 1;
+    }
     INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_BAR_CLASSES};InitCommonControlsEx(&controls);
     LoadColors();
     Gdiplus::GdiplusStartupInput gdsi;

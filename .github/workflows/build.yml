@@ -1,25 +1,34 @@
-name: Build TaskbarMonitor
+name: Build Taskbar Monitor - Windows 11
 on:
   push:
-    branches: [ "main", "taskbar-embedded-foundation" ]
-  pull_request:
-    branches: [ "main" ]
+    branches: [ "windows-11-edition" ]
   workflow_dispatch:
 jobs:
   build:
     runs-on: windows-latest
     steps:
-      - name: Check out repository
+      - name: Check out Taskbar Monitor
         uses: actions/checkout@v4
+      - name: Install .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Fetch Deskband11Lib
+        shell: pwsh
+        run: git clone --depth 1 https://github.com/airtaxi/Deskband11Lib.git external/Deskband11Lib
+      - name: Build Deskband11Lib native host
+        shell: pwsh
+        run: dotnet publish external/Deskband11Lib/Deskband11Lib.Native/Deskband11Lib.Native.csproj -c Release -r win-x64 -o external/Deskband11Lib/publish -p:PublishAot=true
       - name: Configure
-        run: cmake -S . -B build -A x64
+        run: cmake -S . -B build -A x64 -DDESKBAND11LIB_DIR="${{ github.workspace }}/external/Deskband11Lib"
       - name: Build
         run: cmake --build build --config Release
-      - name: Upload Windows application and icons
+      - name: Upload Windows 11 application and icons
         uses: actions/upload-artifact@v4
         with:
-          name: TaskbarMonitor-windows-x64
+          name: TaskbarMonitor-windows-11-x64
           path: |
             build/Release/TaskbarMonitor.exe
+            build/Release/deskband11lib.dll
             build/Release/assets/
           if-no-files-found: error
