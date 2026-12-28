@@ -115,7 +115,7 @@ void UpdateMetricTooltips() {
         else { wchar_t b[64]{}; swprintf_s(b,L"%.1f%%",g_gpuValue); value=b; }
         std::wstring line=std::wstring(labels[i])+L": "+value;
         wcsncpy_s(g_tooltipText[i].data(),g_tooltipText[i].size(),line.c_str(),_TRUNCATE);
-        TOOLINFOW ti{}; ti.cbSize=sizeof(ti); ti.uFlags=TTF_IDISHWND|TTF_SUBCLASS;
+        TOOLINFOW ti{}; ti.cbSize=sizeof(ti); ti.uFlags=TTF_SUBCLASS;
         ti.hwnd=g_monitor; ti.uId=static_cast<UINT_PTR>(i+1); ti.lpszText=g_tooltipText[i].data();
         SendMessageW(g_tooltip,TTM_UPDATETIPTEXTW,0,reinterpret_cast<LPARAM>(&ti));
     }
@@ -573,11 +573,11 @@ LRESULT CALLBACK ControllerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_CREATE:
+        AttachToTaskbar(hwnd);
         CreateMetricTooltips(hwnd);
         UpdateMetrics();
         UpdateMetricTooltips();
         SetTimer(hwnd, TIMER_ID, g_refreshMs, nullptr);
-        AttachToTaskbar(hwnd);
         return 0;
     case WM_TIMER: {
         const bool visualChanged=UpdateMetrics();
