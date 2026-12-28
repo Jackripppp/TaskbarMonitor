@@ -430,7 +430,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         
         return 0;
     }
-    case WM_HSCROLL: {HWND slider=reinterpret_cast<HWND>(lParam);if(slider&&GetDlgCtrlID(slider)==ID_REFRESH){g_refreshMs=static_cast<UINT>(SendMessageW(slider,TBM_GETPOS,0,0));wchar_t v[32]{};swprintf_s(v,L"%u ms",g_refreshMs);SetDlgItemTextW(hwnd,ID_REFRESH_VALUE,v);if(IsWindow(g_monitor))SetTimer(g_monitor,TIMER_ID,g_refreshMs,nullptr);if(LOWORD(wp)==SB_ENDSCROLL)SaveRefreshInterval();}return 0;}
+    case WM_HSCROLL: {HWND slider=reinterpret_cast<HWND>(lp);if(slider&&GetDlgCtrlID(slider)==ID_REFRESH){g_refreshMs=static_cast<UINT>(SendMessageW(slider,TBM_GETPOS,0,0));wchar_t v[32]{};swprintf_s(v,L"%u ms",g_refreshMs);SetDlgItemTextW(hwnd,ID_REFRESH_VALUE,v);if(IsWindow(g_monitor))SetTimer(g_monitor,TIMER_ID,g_refreshMs,nullptr);if(LOWORD(wp)==SB_ENDSCROLL)SaveRefreshInterval();}return 0;}
     case WM_CLOSE: DestroyWindow(hwnd); return 0;
     case WM_DESTROY: if(g_settings==hwnd) g_settings=nullptr; return 0;
     }
