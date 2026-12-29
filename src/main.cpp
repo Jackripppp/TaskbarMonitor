@@ -803,7 +803,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_PAINT: Paint(hwnd); return 0;
     case WM_ERASEBKGND: return 1;
-    case WM_CONTEXTMENU: ShowContextMenu(hwnd); return 0;
+    // Handle the mouse button directly. Relying on DefWindowProc to synthesize
+    // WM_CONTEXTMENU is unreliable for this layered, non-activating popup.
+    case WM_RBUTTONUP:
+        ShowContextMenu(hwnd);
+        return 0;
+    case WM_CONTEXTMENU:
+        ShowContextMenu(hwnd);
+        return 0;
     case WM_DESTROY:
         KillTimer(hwnd, TIMER_ID);
         if (g_monitor == hwnd) g_monitor = nullptr;
