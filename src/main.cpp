@@ -194,9 +194,13 @@ bool PositionRoundedTaskbarOverlay(HWND hwnd) {
     int x = taskbarRect.right - STRIP_W - 96;
     if (IsWindow(tray) && GetWindowRect(tray, &trayRect))
         x = trayRect.left - STRIP_W - 8;
-    x = (std::max)(taskbarRect.left + 8, (std::min)(x, taskbarRect.right - STRIP_W - 8));
+    const int taskbarLeft = static_cast<int>(taskbarRect.left);
+    const int taskbarRight = static_cast<int>(taskbarRect.right);
+    const int taskbarTop = static_cast<int>(taskbarRect.top);
+    const int taskbarBottom = static_cast<int>(taskbarRect.bottom);
+    x = (std::max)(taskbarLeft + 8, (std::min)(x, taskbarRight - STRIP_W - 8));
     const int h = 48;
-    const int y = taskbarRect.top + ((taskbarRect.bottom - taskbarRect.top) - h) / 2;
+    const int y = taskbarTop + ((taskbarBottom - taskbarTop) - h) / 2;
 
     SetLastError(0);
     SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(taskbar));
