@@ -231,6 +231,30 @@ bool IsFullscreenForegroundOnTaskbarMonitor(HWND taskbar) {
     return coversTaskbar || nearlyMonitorSized;
 }
 
+struct TrayWindowSearch {
+    HWND tray = nullptr;
+};
+
+BOOL CALLBACK FindTrayNotifyChild(HWND child, LPARAM parameter) {
+    auto* search = reinterpret_cast<TrayWindowSearch*>(parameter);
+    wchar_t className[128]{};
+    if (GetClassNameW(child, className, static_cast<int>(std::size(className))) > 0 &&
+        wcscmp(className, L"TrayNotifyWnd") == 0) {
+        search->tray = child;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+HWND FindTrayNotifyWindow(HWND taskbar) {
+    TrayWindowSearch search{};
+    // On Windows 11 the notification-area host is often nested several
+    // levels below Shell_TrayWnd, so FindWindowEx(taskbar, ...) misses it.
+    EnumChildWindows(taskbar, FindTrayNotifyChild,
+        reinterpret_cast<LPARAM>(&search));
+    return search.tray;
+}
+
 bool PositionRoundedTaskbarOverlay(HWND hwnd) {
     HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
     if (!IsWindow(taskbar) || !HasRoundedTaskbarRegion(taskbar)) return false;
@@ -254,12 +278,33 @@ bool PositionRoundedTaskbarOverlay(HWND hwnd) {
     const int top = static_cast<int>(taskbarRect.top + regionBounds.top);
     const int bottom = static_cast<int>(taskbarRect.top + regionBounds.bottom);
 
-    // Keep clear of the notification area when Windows exposes its child HWND.
-    HWND tray = FindWindowExW(taskbar, nullptr, L"TrayNotifyWnd", nullptr);
+    // Reserve the actual notification-area width. On Windows 11 its host
+    // is usually nested below Shell_TrayWnd rather than a direct child.
+    HWND tray = FindTrayNotifyWindow(taskbar);
     RECT trayRect{};
     int availableRight = right;
-    if (IsWindow(tray) && GetWindowRect(tray, &trayRect))
-        availableRight = (std::min)(availableRight, static_cast<int>(trayRect.left) - 8);
+    if (IsWindow(tray) && GetWindowRect(tray, &trayRect)) {
+        availableRight = (std::min)(availableRight,
+            static_cast<int>(trayRect.left) - 8);
+    } else {
+        // Fallback to the rightmost visible taskbar child that occupies the
+        // notification-area end of the bar; do not place over centered apps.
+        struct RightChildSearch { int taskbarRight; int bestLeft; } search{right, right};
+        EnumChildWindows(taskbar, [](HWND child, LPARAM parameter) -> BOOL {
+            auto* data = reinterpret_cast<RightChildSearch*>(parameter);
+            if (!IsWindowVisible(child)) return TRUE;
+            RECT r{};
+            if (!GetWindowRect(child, &r)) return TRUE;
+            const int width = r.right - r.left;
+            const int height = r.bottom - r.top;
+            if (width >= 40 && height >= 12 &&
+                r.right >= data->taskbarRight - 4 &&
+                r.left < data->bestLeft) data->bestLeft = r.left;
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&search));
+        if (search.bestLeft < right - 20)
+            availableRight = (std::min)(availableRight, search.bestLeft - 8);
+    }
 
     const int availableWidth = availableRight - left;
     const int taskbarHeight = bottom - top;
