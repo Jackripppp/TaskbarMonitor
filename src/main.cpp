@@ -175,9 +175,35 @@ bool HasRoundedTaskbarRegion(HWND taskbar) {
     if (!region) return false;
     const int result = GetWindowRgn(taskbar, region);
     DeleteObject(region);
-    // SetWindowRgn-backed taskbars (including original RoundedTB) return
-    // SIMPLEREGION or COMPLEXREGION instead of ERROR.
     return result == SIMPLEREGION || result == COMPLEXREGION;
+}
+
+bool IsFullscreenForegroundOnTaskbarMonitor(HWND taskbar) {
+    HWND foreground = GetForegroundWindow();
+    if (!IsWindow(foreground) || foreground == taskbar ||
+        foreground == g_monitor || foreground == g_controller ||
+        foreground == g_settings) return false;
+
+    DWORD processId = 0;
+    GetWindowThreadProcessId(foreground, &processId);
+    if (processId == GetCurrentProcessId()) return false;
+
+    HMONITOR taskbarMonitor = MonitorFromWindow(taskbar, MONITOR_DEFAULTTONEAREST);
+    HMONITOR foregroundMonitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONONE);
+    if (!taskbarMonitor || foregroundMonitor != taskbarMonitor) return false;
+
+    MONITORINFO monitorInfo{sizeof(monitorInfo)};
+    RECT foregroundRect{};
+    if (!GetMonitorInfoW(taskbarMonitor, &monitorInfo) ||
+        !GetWindowRect(foreground, &foregroundRect)) return false;
+
+    // A true borderless/exclusive fullscreen window covers the monitor,
+    // unlike a merely maximized window which leaves the taskbar exposed.
+    constexpr LONG tolerance = 2;
+    return foregroundRect.left <= monitorInfo.rcMonitor.left + tolerance &&
+        foregroundRect.top <= monitorInfo.rcMonitor.top + tolerance &&
+        foregroundRect.right >= monitorInfo.rcMonitor.right - tolerance &&
+        foregroundRect.bottom >= monitorInfo.rcMonitor.bottom - tolerance;
 }
 
 bool PositionRoundedTaskbarOverlay(HWND hwnd) {
@@ -186,29 +212,58 @@ bool PositionRoundedTaskbarOverlay(HWND hwnd) {
     RECT taskbarRect{};
     if (!GetWindowRect(taskbar, &taskbarRect)) return false;
 
-    // Original RoundedTB rounds the Shell_TrayWnd region. A separate owned
-    // popup is not clipped by that region, unlike a child hosted inside it.
-    // Anchor the strip immediately before the notification area.
+    // RoundedTB supplies a window region in taskbar-local coordinates.
+    // Use its real bounds so the monitor fits the rounded taskbar instead
+    // of assuming a fixed 590x48 rectangle.
+    HRGN taskbarRegion = CreateRectRgn(0, 0, 0, 0);
+    if (!taskbarRegion) return false;
+    const int regionType = GetWindowRgn(taskbar, taskbarRegion);
+    RECT regionBounds{};
+    const int regionBox = GetRgnBox(taskbarRegion, &regionBounds);
+    DeleteObject(taskbarRegion);
+    if ((regionType != SIMPLEREGION && regionType != COMPLEXREGION) ||
+        regionBox == ERROR || regionBox == NULLREGION) return false;
+
+    const int left = static_cast<int>(taskbarRect.left + regionBounds.left) + 8;
+    const int right = static_cast<int>(taskbarRect.left + regionBounds.right) - 8;
+    const int top = static_cast<int>(taskbarRect.top + regionBounds.top);
+    const int bottom = static_cast<int>(taskbarRect.top + regionBounds.bottom);
+
+    // Keep clear of the notification area when Windows exposes its child HWND.
     HWND tray = FindWindowExW(taskbar, nullptr, L"TrayNotifyWnd", nullptr);
     RECT trayRect{};
-    int x = taskbarRect.right - STRIP_W - 96;
+    int availableRight = right;
     if (IsWindow(tray) && GetWindowRect(tray, &trayRect))
-        x = trayRect.left - STRIP_W - 8;
-    const int taskbarLeft = static_cast<int>(taskbarRect.left);
-    const int taskbarRight = static_cast<int>(taskbarRect.right);
-    const int taskbarTop = static_cast<int>(taskbarRect.top);
-    const int taskbarBottom = static_cast<int>(taskbarRect.bottom);
-    x = (std::max)(taskbarLeft + 8, (std::min)(x, taskbarRight - STRIP_W - 8));
-    const int h = 48;
-    const int y = taskbarTop + ((taskbarBottom - taskbarTop) - h) / 2;
+        availableRight = (std::min)(availableRight, static_cast<int>(trayRect.left) - 8);
+
+    const int availableWidth = availableRight - left;
+    if (availableWidth < 220) {
+        ShowWindow(hwnd, SW_HIDE);
+        return false;
+    }
+    const int width = (std::min)(STRIP_W, availableWidth);
+    const int taskbarHeight = bottom - top;
+    const int height = (std::min)(48, taskbarHeight - 6);
+    if (height < 28) {
+        ShowWindow(hwnd, SW_HIDE);
+        return false;
+    }
+    const int x = availableRight - width;
+    const int y = top + (taskbarHeight - height) / 2;
 
     SetLastError(0);
     SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(taskbar));
     if (GetLastError() != 0) return false;
-    SetWindowPos(hwnd, HWND_TOP, x, y, STRIP_W, h,
-        SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
     g_taskbar = taskbar;
     g_roundedTaskbarOverlay = true;
+    if (IsFullscreenForegroundOnTaskbarMonitor(taskbar)) {
+        ShowWindow(hwnd, SW_HIDE);
+        return true;
+    }
+
+    SetWindowPos(hwnd, HWND_TOP, x, y, width, height,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW);
     return true;
 }
 
@@ -658,7 +713,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         const bool visualChanged=UpdateMetrics();
         // Retry only when the hosting library has no active or pending attachment.
         static unsigned attachTick = 0;
-        if (++attachTick >= 10) {
+        if (++attachTick >= 3) {
             attachTick = 0;
             if (g_roundedTaskbarOverlay) AttachToTaskbar(hwnd);
             else if (!g_deskbandHost && !g_hostAttachPending) AttachToTaskbar(hwnd);
