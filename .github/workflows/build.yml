@@ -15,10 +15,11 @@ jobs:
           dotnet-version: 10.0.x
       - name: Fetch Deskband11Lib
         shell: pwsh
-        run: git init external/Deskband11Lib
-git -C external/Deskband11Lib remote add origin https://github.com/airtaxi/Deskband11Lib.git
-git -C external/Deskband11Lib fetch --depth 1 origin 6819351b50d6baa21899fa74be0038bc0c68b9b4
-git -C external/Deskband11Lib checkout --detach FETCH_HEAD
+        run: |
+          git init external/Deskband11Lib
+          git -C external/Deskband11Lib remote add origin https://github.com/airtaxi/Deskband11Lib.git
+          git -C external/Deskband11Lib fetch --depth 1 origin 6819351b50d6baa21899fa74be0038bc0c68b9b4
+          git -C external/Deskband11Lib checkout --detach FETCH_HEAD
       - name: Build Deskband11Lib native host
         shell: pwsh
         run: dotnet publish external/Deskband11Lib/Deskband11Lib.Native/Deskband11Lib.Native.csproj -c Release -r win-x64 -o external/Deskband11Lib/publish -p:PublishAot=true
