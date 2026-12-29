@@ -184,22 +184,27 @@ bool IsFullscreenForegroundOnTaskbarMonitor(HWND taskbar) {
         foreground == g_monitor || foreground == g_controller ||
         foreground == g_settings) return false;
 
+    // Foreground may be a child/helper HWND; fullscreen geometry belongs
+    // to the top-level window that owns it.
+    HWND root = GetAncestor(foreground, GA_ROOT);
+    if (!IsWindow(root)) root = foreground;
+
     DWORD processId = 0;
-    GetWindowThreadProcessId(foreground, &processId);
+    GetWindowThreadProcessId(root, &processId);
     if (processId == GetCurrentProcessId()) return false;
 
     HMONITOR taskbarMonitor = MonitorFromWindow(taskbar, MONITOR_DEFAULTTONEAREST);
-    HMONITOR foregroundMonitor = MonitorFromWindow(foreground, 0);
+    HMONITOR foregroundMonitor = MonitorFromWindow(root, MONITOR_DEFAULTTONEAREST);
     if (!taskbarMonitor || foregroundMonitor != taskbarMonitor) return false;
 
     MONITORINFO monitorInfo{sizeof(monitorInfo)};
     RECT foregroundRect{};
     if (!GetMonitorInfoW(taskbarMonitor, &monitorInfo) ||
-        !GetWindowRect(foreground, &foregroundRect)) return false;
+        !GetWindowRect(root, &foregroundRect)) return false;
 
-    // A true borderless/exclusive fullscreen window covers the monitor,
-    // unlike a merely maximized window which leaves the taskbar exposed.
-    constexpr LONG tolerance = 2;
+    // Hide the overlay whenever a top-level foreground window covers the
+    // complete monitor. This catches borderless games and video players too.
+    constexpr LONG tolerance = 3;
     return foregroundRect.left <= monitorInfo.rcMonitor.left + tolerance &&
         foregroundRect.top <= monitorInfo.rcMonitor.top + tolerance &&
         foregroundRect.right >= monitorInfo.rcMonitor.right - tolerance &&
@@ -237,17 +242,18 @@ bool PositionRoundedTaskbarOverlay(HWND hwnd) {
         availableRight = (std::min)(availableRight, static_cast<int>(trayRect.left) - 8);
 
     const int availableWidth = availableRight - left;
-    if (availableWidth < 220) {
-        ShowWindow(hwnd, SW_HIDE);
-        return false;
-    }
-    const int width = (std::min)(STRIP_W, availableWidth);
     const int taskbarHeight = bottom - top;
-    const int height = (std::min)(48, taskbarHeight - 6);
-    if (height < 28) {
+    // Keep the five-metric strip proportional instead of squeezing width
+    // and height independently on narrow RoundedTB layouts.
+    const double scale = (std::min)({1.0,
+        static_cast<double>(availableWidth) / STRIP_W,
+        static_cast<double>(taskbarHeight - 4) / 48.0});
+    if (scale < 0.42) {
         ShowWindow(hwnd, SW_HIDE);
         return false;
     }
+    const int width = static_cast<int>(std::lround(STRIP_W * scale));
+    const int height = static_cast<int>(std::lround(48.0 * scale));
     const int x = availableRight - width;
     const int y = top + (taskbarHeight - height) / 2;
 
@@ -440,7 +446,11 @@ void DrawShieldCell(HDC dc, int x, int y, int w, int h, bool pointDown, double f
     DeleteObject(clip);
 }
 void DrawHoneycomb(HDC dc, const RECT& rc, const std::array<Meter,5>& meters) {
-    FillRect(dc, &rc, g_panelBrush);
+    // Color-key only the empty panel area. Cell fills, outlines, and logos
+    // remain visible over the taskbar background.
+    HBRUSH transparentBrush = CreateSolidBrush(RGB(1, 2, 3));
+    FillRect(dc, &rc, transparentBrush);
+    DeleteObject(transparentBrush);
 
     const int totalW = rc.right - rc.left;
     const int totalH = rc.bottom - rc.top;
@@ -659,10 +669,13 @@ void ShowContextMenu(HWND hwnd) {
 
 HWND CreateMonitorWindow() {
     const wchar_t CLASS_NAME[] = L"TaskbarMonitorEmbeddedWindow";
-    HWND monitor = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+    HWND monitor = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
         CLASS_NAME, L"Taskbar Monitor", WS_POPUP, 0, 0, STRIP_W, 48,
         nullptr, nullptr, g_instance, nullptr);
-    if (monitor) g_monitor = monitor;
+    if (monitor) {
+        SetLayeredWindowAttributes(monitor, RGB(1, 2, 3), 0, LWA_COLORKEY);
+        g_monitor = monitor;
+    }
     return monitor;
 }
 
