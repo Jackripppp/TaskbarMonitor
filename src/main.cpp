@@ -44,6 +44,7 @@ HMODULE g_deskbandModule = nullptr;
 db11l_host g_deskbandHost = nullptr;
 bool g_hostAttachPending = false;
 bool g_recreateInProgress = false;
+bool g_roundedTaskbarOverlay = false;
 using DbOptionsInitFn = decltype(&db11l_options_init);
 using DbHostCreateFn = decltype(&db11l_host_create);
 using DbHostDestroyFn = decltype(&db11l_host_destroy);
@@ -168,6 +169,45 @@ void LogDeskbandError(const wchar_t* operation, int result) {
     OutputDebugStringW(message);
 }
 
+bool HasRoundedTaskbarRegion(HWND taskbar) {
+    if (!IsWindow(taskbar)) return false;
+    HRGN region = CreateRectRgn(0, 0, 0, 0);
+    if (!region) return false;
+    const int result = GetWindowRgn(taskbar, region);
+    DeleteObject(region);
+    // SetWindowRgn-backed taskbars (including original RoundedTB) return
+    // SIMPLEREGION or COMPLEXREGION instead of ERROR.
+    return result == SIMPLEREGION || result == COMPLEXREGION;
+}
+
+bool PositionRoundedTaskbarOverlay(HWND hwnd) {
+    HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (!IsWindow(taskbar) || !HasRoundedTaskbarRegion(taskbar)) return false;
+    RECT taskbarRect{};
+    if (!GetWindowRect(taskbar, &taskbarRect)) return false;
+
+    // Original RoundedTB rounds the Shell_TrayWnd region. A separate owned
+    // popup is not clipped by that region, unlike a child hosted inside it.
+    // Anchor the strip immediately before the notification area.
+    HWND tray = FindWindowExW(taskbar, nullptr, L"TrayNotifyWnd", nullptr);
+    RECT trayRect{};
+    int x = taskbarRect.right - STRIP_W - 96;
+    if (IsWindow(tray) && GetWindowRect(tray, &trayRect))
+        x = trayRect.left - STRIP_W - 8;
+    x = (std::max)(taskbarRect.left + 8, (std::min)(x, taskbarRect.right - STRIP_W - 8));
+    const int h = 48;
+    const int y = taskbarRect.top + ((taskbarRect.bottom - taskbarRect.top) - h) / 2;
+
+    SetLastError(0);
+    SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(taskbar));
+    if (GetLastError() != 0) return false;
+    SetWindowPos(hwnd, HWND_TOP, x, y, STRIP_W, h,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    g_taskbar = taskbar;
+    g_roundedTaskbarOverlay = true;
+    return true;
+}
+
 void DB11L_CALL OnDeskbandEvent(void* userData, const db11l_event* event) {
     HWND hostedWindow = static_cast<HWND>(userData);
     if (!event) return;
@@ -175,7 +215,7 @@ void DB11L_CALL OnDeskbandEvent(void* userData, const db11l_event* event) {
     case DB11L_EVENT_ATTACHED:
         g_hostAttachPending = false;
         g_taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
-        if (IsWindow(hostedWindow)) {
+        if (IsWindow(hostedWindow) && !g_roundedTaskbarOverlay) {
             ShowWindow(hostedWindow, SW_SHOWNOACTIVATE);
             InvalidateRect(hostedWindow, nullptr, FALSE);
         }
@@ -204,6 +244,11 @@ void RestoreTaskList() {
         g_deskbandHost = nullptr;
     }
     g_hostAttachPending = false;
+    if (g_roundedTaskbarOverlay && IsWindow(g_monitor)) {
+        ShowWindow(g_monitor, SW_HIDE);
+        SetWindowLongPtrW(g_monitor, GWLP_HWNDPARENT, 0);
+    }
+    g_roundedTaskbarOverlay = false;
     g_taskbar = nullptr;
 }
 
@@ -214,6 +259,21 @@ bool IsDeskbandAttached() {
 }
 
 bool AttachToTaskbar(HWND hwnd) {
+    HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (IsWindow(taskbar) && HasRoundedTaskbarRegion(taskbar)) {
+        if (g_deskbandHost && g_dbHostDestroy) {
+            g_dbHostDestroy(g_deskbandHost);
+            g_deskbandHost = nullptr;
+            g_hostAttachPending = false;
+        }
+        return PositionRoundedTaskbarOverlay(hwnd);
+    }
+    if (g_roundedTaskbarOverlay) {
+        ShowWindow(hwnd, SW_HIDE);
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+        g_roundedTaskbarOverlay = false;
+        g_taskbar = nullptr;
+    }
     if (g_deskbandHost) return IsDeskbandAttached() || g_hostAttachPending;
     if (!LoadDeskbandApi()) {
         OutputDebugStringW(L"Taskbar Monitor: deskband11lib.dll could not be loaded.\\n");
@@ -594,9 +654,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         const bool visualChanged=UpdateMetrics();
         // Retry only when the hosting library has no active or pending attachment.
         static unsigned attachTick = 0;
-        if (++attachTick >= 50) {
+        if (++attachTick >= 10) {
             attachTick = 0;
-            if (!g_deskbandHost && !g_hostAttachPending) AttachToTaskbar(hwnd);
+            if (g_roundedTaskbarOverlay) AttachToTaskbar(hwnd);
+            else if (!g_deskbandHost && !g_hostAttachPending) AttachToTaskbar(hwnd);
             else if (g_deskbandHost && !g_hostAttachPending && !IsDeskbandAttached() && g_dbHostRefresh)
                 g_dbHostRefresh(g_deskbandHost);
         }
