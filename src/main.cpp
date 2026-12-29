@@ -585,10 +585,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CREATE:
         UpdateMetrics();
         SetTimer(hwnd, TIMER_ID, g_refreshMs, nullptr);
-        // Deskband11Lib requires the HWND to be shown once as a top-level
-        // window before it reparents the window into the taskbar.
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        UpdateWindow(hwnd);
+        // Keep the top-level window hidden until Deskband11Lib confirms
+        // that it has been attached and positioned inside the taskbar.
+        // OnDeskbandEvent shows it after DB11L_EVENT_ATTACHED.
         AttachToTaskbar(hwnd);
         return 0;
     case WM_TIMER: {
