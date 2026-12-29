@@ -189,7 +189,7 @@ bool IsFullscreenForegroundOnTaskbarMonitor(HWND taskbar) {
     if (processId == GetCurrentProcessId()) return false;
 
     HMONITOR taskbarMonitor = MonitorFromWindow(taskbar, MONITOR_DEFAULTTONEAREST);
-    HMONITOR foregroundMonitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONONE);
+    HMONITOR foregroundMonitor = MonitorFromWindow(foreground, 0);
     if (!taskbarMonitor || foregroundMonitor != taskbarMonitor) return false;
 
     MONITORINFO monitorInfo{sizeof(monitorInfo)};
