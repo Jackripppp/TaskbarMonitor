@@ -236,7 +236,7 @@ bool AttachToTaskbar(HWND hwnd) {
     options.manual_slot_priority = 100;
     options.preferred_width = static_cast<double>(STRIP_W);
     options.preferred_height = 48.0;
-    options.layout_refresh_interval = 250.0;
+    options.layout_refresh_interval = 1000.0;
 
     result = g_dbHostCreate(hwnd, &options, OnDeskbandEvent, hwnd, &g_deskbandHost);
     if (result != DB11L_OK) {
