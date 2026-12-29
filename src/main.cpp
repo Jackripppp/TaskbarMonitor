@@ -184,9 +184,9 @@ bool IsFullscreenForegroundOnTaskbarMonitor(HWND taskbar) {
         foreground == g_monitor || foreground == g_controller ||
         foreground == g_settings) return false;
 
-    // Foreground may be a child/helper HWND; fullscreen geometry belongs
-    // to the top-level window that owns it.
-    HWND root = GetAncestor(foreground, GA_ROOT);
+    // Resolve child/helper HWNDs to the actual foreground application window.
+    HWND root = GetAncestor(foreground, GA_ROOTOWNER);
+    if (!IsWindow(root)) root = GetAncestor(foreground, GA_ROOT);
     if (!IsWindow(root)) root = foreground;
 
     DWORD processId = 0;
@@ -198,17 +198,37 @@ bool IsFullscreenForegroundOnTaskbarMonitor(HWND taskbar) {
     if (!taskbarMonitor || foregroundMonitor != taskbarMonitor) return false;
 
     MONITORINFO monitorInfo{sizeof(monitorInfo)};
-    RECT foregroundRect{};
+    RECT foregroundRect{}, taskbarRect{};
     if (!GetMonitorInfoW(taskbarMonitor, &monitorInfo) ||
-        !GetWindowRect(root, &foregroundRect)) return false;
+        !GetWindowRect(root, &foregroundRect) ||
+        !GetWindowRect(taskbar, &taskbarRect)) return false;
 
-    // Hide the overlay whenever a top-level foreground window covers the
-    // complete monitor. This catches borderless games and video players too.
-    constexpr LONG tolerance = 3;
-    return foregroundRect.left <= monitorInfo.rcMonitor.left + tolerance &&
-        foregroundRect.top <= monitorInfo.rcMonitor.top + tolerance &&
-        foregroundRect.right >= monitorInfo.rcMonitor.right - tolerance &&
-        foregroundRect.bottom >= monitorInfo.rcMonitor.bottom - tolerance;
+    // The decisive test is whether the foreground app actually covers the
+    // taskbar strip. This catches fullscreen games and fullscreen video even
+    // when their reported bounds are a few pixels short of the monitor edges.
+    const LONG taskbarCenterX = taskbarRect.left +
+        (taskbarRect.right - taskbarRect.left) / 2;
+    const LONG taskbarCenterY = taskbarRect.top +
+        (taskbarRect.bottom - taskbarRect.top) / 2;
+    const bool coversTaskbar = foregroundRect.left <= taskbarCenterX &&
+        foregroundRect.right >= taskbarCenterX &&
+        foregroundRect.top <= taskbarCenterY &&
+        foregroundRect.bottom >= taskbarCenterY;
+
+    // Also recognize monitor-filling borderless/exclusive windows if the
+    // shell reports a narrow or unusual taskbar HWND rectangle.
+    const LONG monitorWidth = monitorInfo.rcMonitor.right - monitorInfo.rcMonitor.left;
+    const LONG monitorHeight = monitorInfo.rcMonitor.bottom - monitorInfo.rcMonitor.top;
+    const LONG windowWidth = foregroundRect.right - foregroundRect.left;
+    const LONG windowHeight = foregroundRect.bottom - foregroundRect.top;
+    const bool nearlyMonitorSized =
+        windowWidth >= monitorWidth - 4 && windowHeight >= monitorHeight - 4 &&
+        foregroundRect.left <= monitorInfo.rcMonitor.left + 3 &&
+        foregroundRect.top <= monitorInfo.rcMonitor.top + 3 &&
+        foregroundRect.right >= monitorInfo.rcMonitor.right - 3 &&
+        foregroundRect.bottom >= monitorInfo.rcMonitor.bottom - 3;
+
+    return coversTaskbar || nearlyMonitorSized;
 }
 
 bool PositionRoundedTaskbarOverlay(HWND hwnd) {
