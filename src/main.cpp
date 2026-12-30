@@ -278,32 +278,35 @@ bool PositionRoundedTaskbarOverlay(HWND hwnd) {
     const int top = static_cast<int>(taskbarRect.top + regionBounds.top);
     const int bottom = static_cast<int>(taskbarRect.top + regionBounds.bottom);
 
-    // Reserve the actual notification-area width. On Windows 11 its host
-    // is usually nested below Shell_TrayWnd rather than a direct child.
-    HWND tray = FindTrayNotifyWindow(taskbar);
-    RECT trayRect{};
-    int availableRight = right;
-    if (IsWindow(tray) && GetWindowRect(tray, &trayRect)) {
-        availableRight = (std::min)(availableRight,
-            static_cast<int>(trayRect.left) - 8);
-    } else {
-        // Fallback to the rightmost visible taskbar child that occupies the
-        // notification-area end of the bar; do not place over centered apps.
-        struct RightChildSearch { int taskbarRight; int bestLeft; } search{right, right};
-        EnumChildWindows(taskbar, [](HWND child, LPARAM parameter) -> BOOL {
-            auto* data = reinterpret_cast<RightChildSearch*>(parameter);
-            if (!IsWindowVisible(child)) return TRUE;
+    // Use the empty left taskbar segment shown in the user's reference,
+    // ending before the centered app buttons.
+    struct TaskListSearch { HWND list = nullptr; } listSearch{};
+    EnumChildWindows(taskbar, [](HWND child, LPARAM parameter) -> BOOL {
+        auto* data = reinterpret_cast<TaskListSearch*>(parameter);
+        wchar_t name[128]{};
+        if (GetClassNameW(child, name, static_cast<int>(std::size(name))) > 0 &&
+            (wcscmp(name, L"MSTaskListWClass") == 0 ||
+             wcscmp(name, L"MSTaskSwWClass") == 0)) {
             RECT r{};
-            if (!GetWindowRect(child, &r)) return TRUE;
-            const int width = r.right - r.left;
-            const int height = r.bottom - r.top;
-            if (width >= 40 && height >= 12 &&
-                r.right >= data->taskbarRight - 4 &&
-                r.left < data->bestLeft) data->bestLeft = r.left;
-            return TRUE;
-        }, reinterpret_cast<LPARAM>(&search));
-        if (search.bestLeft < right - 20)
-            availableRight = (std::min)(availableRight, search.bestLeft - 8);
+            if (IsWindowVisible(child) && GetWindowRect(child, &r) &&
+                r.right > r.left && r.bottom > r.top) {
+                data->list = child;
+                return FALSE;
+            }
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&listSearch));
+
+    int availableRight = right;
+    RECT taskListRect{};
+    if (IsWindow(listSearch.list) && GetWindowRect(listSearch.list, &taskListRect)) {
+        availableRight = (std::min)(availableRight,
+            static_cast<int>(taskListRect.left) - 8);
+    } else {
+        // Fallback: stay left of the centered taskbar icons.
+        availableRight = (std::min)(availableRight,
+            static_cast<int>(taskbarRect.left +
+                (taskbarRect.right - taskbarRect.left) / 2) - 8);
     }
 
     const int availableWidth = availableRight - left;
@@ -319,7 +322,7 @@ bool PositionRoundedTaskbarOverlay(HWND hwnd) {
     }
     const int width = static_cast<int>(std::lround(STRIP_W * scale));
     const int height = static_cast<int>(std::lround(48.0 * scale));
-    const int x = availableRight - width;
+    const int x = left;
     const int y = top + (taskbarHeight - height) / 2;
 
     SetLastError(0);
@@ -803,9 +806,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_PAINT: Paint(hwnd); return 0;
     case WM_ERASEBKGND: return 1;
-    // Handle the mouse button directly. Relying on DefWindowProc to synthesize
-    // WM_CONTEXTMENU is unreliable for this layered, non-activating popup.
+    // Explicitly route right-clicks for the layered, non-activating overlay.
+    case WM_NCHITTEST:
+        return HTCLIENT;
+    case WM_RBUTTONDOWN:
+    case WM_NCRBUTTONDOWN:
+        return 0;
     case WM_RBUTTONUP:
+    case WM_NCRBUTTONUP:
         ShowContextMenu(hwnd);
         return 0;
     case WM_CONTEXTMENU:
